@@ -226,7 +226,47 @@ def _value_in(hits: list[dict], kind: str, vals: set[float], terms: list[str]) -
     return None
 
 
-def _check_claim(kb: KB, claim: str, context: str, speaker: str) -> dict:
+_GENERIC_SAFETY = {"알레르기", "알러지", "성분"}
+_NEG = re.compile(r"않|없|안\s*(들어|넣|써|씁)|미사용|빠져|빼고")
+_CAUTION = re.compile(r"같은\s*(주방|공간|설비|시설)|교차\s*오염|미량|혼입")
+
+
+def _check_safety(res: dict, claim: str, full: str, context: str, hits: list[dict], terms: list[str]) -> dict:
+    """알레르기·성분 안내: 근거 조각(같은 메뉴)에 그 성분이 명시돼 있고, 있다/없다가 근거와 같고,
+    근거의 주의 문구(같은 주방 사용 등)를 빠뜨리지 않았을 때만 통과."""
+    allergens = [w for w in dict.fromkeys(SAFETY.findall(claim)) if w not in _GENERIC_SAFETY]
+    subject = [t for t in key_terms(f"{context} {claim}") if not SAFETY.search(t)]
+    src = next((h for h in hits if term_hits(subject, f"{h.get('heading', '')} {h['text']}")
+                and all(a in h["text"] for a in allergens)), None)
+    if not allergens or src is None:
+        res.update(verdict="unverifiable", reason_code="UNSAFE_CLAIM", evidence=_ev(hits[0], terms),
+                   reason="안전(알레르기·성분) 안내인데, 같은 메뉴의 근거에 그 성분이 명시돼 있지 않습니다. 단정하지 마세요.")
+        return res
+    sents = [x for x in sentences(src["text"]) if any(a in x for a in allergens)] or [src["text"]]
+    if _CAUTION.search(claim) and _CAUTION.search(src["text"]):
+        # "같은 주방에서 땅콩을 다뤄요" 같은 주의 문구 자체를 전하는 문장
+        caution = next((x for x in sentences(src["text"]) if _CAUTION.search(x)), src["text"])
+        res.update(verdict="supported", reason_code="OK", evidence=_ev(src, terms, quote=caution[:QUOTE_CHARS]))
+        return res
+    claim_neg = bool(_NEG.search(claim))
+    ev_sent = next((x for x in sents if bool(_NEG.search(x)) == claim_neg), None)
+    if ev_sent is None:
+        res.update(verdict="contradicted", reason_code="UNSAFE_CLAIM", evidence=_ev(src, terms, quote=sents[0][:QUOTE_CHARS]),
+                   reason="성분이 '있다/없다'가 근거와 반대입니다.",
+                   suggested_fix="evidence.quote의 성분 문구를 그대로 전하세요.")
+        return res
+    if _CAUTION.search(src["text"]) and not _CAUTION.search(full):
+        caution = next((x for x in sentences(src["text"]) if _CAUTION.search(x)), src["text"])
+        res.update(verdict="contradicted", reason_code="MISSING_CONDITION",
+                   evidence=_ev(src, terms, quote=caution[:QUOTE_CHARS]),
+                   reason="근거에 있는 주의 문구(같은 주방 사용 등)가 빠졌습니다.",
+                   suggested_fix="성분 안내와 함께 주의 문구도 그대로 전하세요.")
+        return res
+    res.update(verdict="supported", reason_code="OK", evidence=_ev(src, terms, quote=ev_sent[:QUOTE_CHARS]))
+    return res
+
+
+def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "") -> dict:
     said = korean_numbers(claim)
     q = f"{context} {said}".strip()
     terms = key_terms(expand_query(kb.kb_id, q))   # 용어집으로 넓힌 단어로 근거 문장을 고른다
@@ -308,6 +348,9 @@ def _check_claim(kb: KB, claim: str, context: str, speaker: str) -> dict:
                    evidence=_ev(hits[0], terms))
         return res
 
+    if is_safety:
+        return _check_safety(res, claim, full or claim, context, hits, terms)
+
     # 숫자 없는 안내: 규칙으로 맞고 틀림을 단정하지 않는다 → 근거를 붙여 warn 등급으로 넘긴다
     res.update(verdict="unverifiable", reason_code="NEEDS_REVIEW",
                reason="숫자가 없는 서술형 안내라 규칙 비교를 하지 않았습니다. 근거 원문과 뜻이 같은지 직접 확인하세요.",
@@ -329,11 +372,12 @@ def check_utterance(kb_id: str, utterance: str, speaker: str = "human", context:
     for c in _claims(utterance or ""):
         informative = quantities(c) or RESTRICT.search(c) or SAFETY.search(c) or len(c) >= 12
         if informative:
-            claims.append(_check_claim(kb, c, context or "", speaker))
+            claims.append(_check_claim(kb, c, context or "", speaker, utterance))
     if not claims:
         return {"overall": "pass", "claims": [], "note": "확인할 사실(숫자·조건·가능 여부)이 없는 발화입니다.",
                 "trace_id": _trace(kb, "check", utterance, speaker, context)}
     fail = any(c["verdict"] == "contradicted" for c in claims) or any(c["reason_code"] == "UNSAFE_CLAIM" for c in claims)
+    # 안전 안내는 사람이 해도 근거 확인이 안 되면 fail
     if speaker == "ai" and any(c["reason_code"] == "NO_EVIDENCE" for c in claims):
         fail = True
     warn = any(c["verdict"] == "unverifiable" for c in claims)
