@@ -1,0 +1,527 @@
+"""MCP 도구 7개의 본체. 전부 규칙과 BM25로만 동작한다 (모델 호출 없음 → 같은 입력이면 같은 결과).
+
+답 문장을 쓰는 일은 이 서버를 붙인 호스트 에이전트(빌더의 모델)가 하고,
+이 서버는 "근거 원문"과 "판정"만 결정적으로 돌려준다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+
+from .kb import KB, MAX_INGEST_CHARS, Registry, add_document, expand_query
+from .textutil import (LOOKUP, RESTRICT, SAFETY, age_hints, excerpt, key_terms, korean_numbers, norm, quantities,
+                       sentences, show_values, term_hits, time_trigger)
+
+REG = Registry()
+QUOTE_CHARS = 300
+
+
+# ---------------------------------------------------------------- 공통
+
+def _trace(kb: KB | None, tool: str, *args) -> str:
+    base = (kb.fingerprint() if kb else "-") + "|" + tool + "|" + json.dumps(args, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(base.encode("utf-8")).hexdigest()[:12]
+
+
+def _no_kb(kb_id: str) -> dict:
+    return {"status": "ERROR", "error": f"kb_id '{kb_id}'를 찾지 못했습니다. list_kbs로 목록을 확인하거나 ingest_docs로 먼저 등록하세요.",
+            "available_kb_ids": sorted(REG.kbs)}
+
+
+def _ev(c: dict, terms: list[str], n: int | None = None, quote: str | None = None) -> dict:
+    e = {"doc": c["doc_label"], "version": c["version"], "page": c.get("page"), "section": (c.get("heading") or "")[:80],
+         "quote": quote if quote is not None else excerpt(c["text"], terms, QUOTE_CHARS)}
+    if c["status"] != "current":
+        e["doc_status"] = {"past": "이전 판(현재 기준 아님)", "unconfirmed": "미확정 개편안(확정 아님)"}[c["status"]]
+    if n is not None:
+        e = {"n": n, **e}
+    return e
+
+
+def _cite(e: dict) -> str:
+    s = f"{e['doc']}"
+    if e.get("page"):
+        s += f" p.{e['page']}"
+    return s
+
+
+# ---------------------------------------------------------------- 1. list_kbs
+
+def list_kbs() -> dict:
+    out = []
+    for kb in REG.kbs.values():
+        docs = [{"doc": d.label, "version": d.version,
+                 "status": {"current": "현재 기준", "past": "이전 판", "unconfirmed": "미확정"}[d.status],
+                 "chunks": d.n_chunks} for d in sorted(kb.docs.values(), key=lambda d: (d.family, d.version))]
+        out.append({"kb_id": kb.kb_id, "name": kb.name, "description": kb.description,
+                    "builtin": kb.builtin, "documents": docs[:20], "example_questions": kb.examples})
+    return {"status": "OK", "kbs": out,
+            "note": "welfare=행정 민원(모드 A) 시연용, cafe=가게 AI 응대(모드 B) 시연용. 다른 문서는 ingest_docs로 등록."}
+
+
+# ---------------------------------------------------------------- 2. ingest_docs
+
+def ingest_docs(content: str, doc_label: str, version: str = "", effective_from: str = "", kb_id: str = "",
+                kb_name: str = "", fmt: str = "auto", unconfirmed: bool = False) -> dict:
+    content = (content or "").strip()
+    if not content:
+        return {"status": "ERROR", "error": "content가 비어 있습니다. 문서 본문(텍스트·마크다운·CSV)을 그대로 넣어 주세요."}
+    if len(content) > MAX_INGEST_CHARS:
+        return {"status": "ERROR", "error": f"문서가 너무 깁니다 ({len(content):,}자). {MAX_INGEST_CHARS:,}자 이하로 나눠 등록하세요."}
+    with REG.lock:
+        kb = REG.get(kb_id) if kb_id else None
+        if kb_id and kb is None and kb_id in ("welfare", "cafe"):
+            return {"status": "ERROR", "error": "미리 넣은 시연 묶음에는 문서를 추가할 수 없습니다. kb_id를 비우면 새 묶음을 만듭니다."}
+        if kb is not None and kb.builtin:
+            return {"status": "ERROR", "error": "미리 넣은 시연 묶음에는 문서를 추가할 수 없습니다. kb_id를 비우면 새 묶음을 만듭니다."}
+        if kb is None:
+            # 같은 내용·이름·판이면 같은 kb_id (재현성)
+            new_id = kb_id or ("kb-" + hashlib.sha256(f"{doc_label}|{version}|{content}".encode("utf-8")).hexdigest()[:8])
+            kb = REG.get(new_id) or KB(new_id, kb_name or f"{doc_label} 묶음", "ingest_docs로 등록한 문서")
+            REG.kbs[new_id] = kb
+        before = set(kb.docs)
+        doc = add_document(kb, content, doc_label, version, effective_from, fmt,
+                           "unconfirmed" if unconfirmed else "")
+        if doc.doc_id not in before:
+            REG.save(kb, [{"content": content, "label": doc_label, "version": doc.version,
+                           "effective_from": effective_from, "format": fmt,
+                           "status": "unconfirmed" if unconfirmed else ""}])
+    versions = [{"doc": d.label, "version": d.version,
+                 "status": {"current": "현재 기준", "past": "이전 판", "unconfirmed": "미확정"}[d.status]}
+                for d in kb.docs.values() if d.family == doc.family]
+    return {"status": "OK", "kb_id": kb.kb_id, "doc_id": doc.doc_id, "doc": doc.label, "version": doc.version,
+            "sha256": doc.sha256[:16], "chunks": doc.n_chunks, "already_registered": doc.doc_id in before,
+            "same_document_versions": versions,
+            "next": f"이 kb_id('{kb.kb_id}')로 answer_with_evidence / check_utterance를 호출하세요."}
+
+
+# ---------------------------------------------------------------- 3. answer_with_evidence
+
+def _relevance(question: str, keywords: str, hits: list[dict], kb_id: str = "") -> tuple[list[str], list[str]]:
+    """질문(+검색어+용어집) 단어 중 근거 조각에 실제로 있는 것. 용어집 단어만 맞은 경우는 matched에서 표시해 둔다."""
+    own = key_terms(f"{question} {keywords}")
+    terms = key_terms(expand_query(kb_id, f"{question} {keywords}")) if kb_id else own
+    text = " ".join(f"{h['doc_label']} {h.get('heading', '')} {h['text']}" for h in hits)
+    matched = term_hits(terms, text)
+    # 질문·검색어에서 온 단어가 하나도 안 맞으면 (용어집 단어만 맞으면) 관련 없는 것으로 본다
+    if not any(t in own for t in matched):
+        matched = []
+    return own, matched
+
+
+def _enough(terms: list[str], matched: list[str]) -> bool:
+    """질문 핵심 단어의 3분의 1 이상(최소 1개)이 근거에 있으면 관련 있다고 본다."""
+    core = [t for t in terms if not t.isdigit()]
+    return len(matched) >= 2 or (len(matched) >= 1 and len(matched) * 3 >= len(core))
+
+
+def answer_with_evidence(kb_id: str, question: str, keywords: str = "", mode: str = "assist") -> dict:
+    kb = REG.get(kb_id)
+    if kb is None:
+        return _no_kb(kb_id)
+    question = (question or "").strip()
+    trace = _trace(kb, "answer", question, keywords, mode)
+    if LOOKUP.search(question):
+        return {"status": "PERSONAL_LOOKUP", "trace_id": trace,
+                "reason": "개인 내역 조회 요청이라 문서로 답할 수 없습니다.",
+                "how_to_answer": ("모드 A: 담당자에게 '업무 시스템에서 직접 조회'를 안내. 모드 B: 답하지 말고 handoff_memo로 전달."
+                                  " 조회 결과를 지어내지 말 것.")}
+    q = korean_numbers(question)
+    hits = kb.search(f"{q} {keywords}", k=4, scope="current")
+    terms, matched = _relevance(question, keywords, hits, kb.kb_id)
+    trigger = time_trigger(question)
+    out: dict = {"trace_id": trace, "kb_id": kb.kb_id, "question": question}
+
+    safety_terms = SAFETY.findall(question)
+    if not hits or not _enough(terms, matched):
+        out.update(status="NO_EVIDENCE", reason_code="NO_EVIDENCE",
+                   reason="등록 문서에서 이 질문의 근거를 찾지 못했습니다.",
+                   how_to_answer=("답을 지어내지 말 것. 모드 A: '지침에서 확인되지 않는다'고 담당자에게 알림."
+                                  " 모드 B: '사장님께 전달해 드릴게요'라고 하고 handoff_memo 호출."),
+                   searched_terms=terms)
+        if trigger == "future":
+            out["how_to_answer"] += " 미래 변경 질문이면 compare_versions도 호출해 미확정 개편안이 있는지 확인."
+        return out
+
+    evidence = [_ev(h, terms, n) for n, h in enumerate(hits, 1)]
+    if safety_terms:
+        subject = [t for t in key_terms(question) if not SAFETY.search(t) and t not in ("들어가요", "들어", "들어있어요")]
+        missing = []
+        for t in dict.fromkeys(safety_terms):
+            if t in ("성분", "알레르기", "알러지"):
+                continue
+            ok_chunk = any(norm(t) in norm(h["text"]) and term_hits(subject, f"{h.get('heading', '')} {h['text']}")
+                           for h in hits)
+            if not ok_chunk:
+                missing.append(t)
+        if missing:
+            out.update(status="NO_EVIDENCE", reason_code="UNSAFE_CLAIM",
+                       reason=f"안전 관련 질문({', '.join(missing)})인데 문서에 그 성분·조건이 명시돼 있지 않습니다.",
+                       how_to_answer="'들어 있지 않다'고 단정하지 말 것. 모드 B는 사장님께 전달(handoff_memo). 아래 근거는 참고용.",
+                       evidence=evidence[:2])
+            return out
+    out.update(status="OK", evidence=evidence,
+               matched_terms=matched,
+               how_to_answer=("evidence의 quote에 있는 내용만으로 답하라. 숫자·금액·나이·기간·시간은 quote에 있는 그대로 쓴다."
+                              " 답 끝에 근거를 '(문서명 p.쪽, 판)' 형식으로 붙인다. quote에 답이 없으면 모른다고 한다."
+                              " 보낼 답 문장은 check_utterance(speaker='ai')로 검증한 뒤 내보낸다."))
+    if hints := age_hints(question):
+        out["computed_hints"] = hints
+    if trigger == "past":
+        out["note"] = "이전 기준을 묻는 질문입니다. compare_versions로 판별 차이도 확인하세요."
+    elif trigger == "future":
+        out["note"] = ("미래 변경을 묻는 질문입니다. compare_versions로 미확정 개편안을 확인하고,"
+                       " 미확정이면 '아직 확정되지 않았다'고 현재 기준과 함께 안내하세요.")
+    if safety_terms:
+        out["safety"] = "안전 관련 질문: quote의 성분·주의 문구를 빠짐없이 그대로 전달할 것 (같은 주방 사용 등 포함)."
+    return out
+
+
+# ---------------------------------------------------------------- 4. check_utterance
+
+_SPLIT = re.compile(r"(?<=[요다죠까\.\!\?])\s+|[\n;]")
+# 지난 기준을 설명하는 문장 ("기존 아동수당은 8세 미만…"): 현재 기준의 근거로 쓰지 않는다
+_PAST_SENT = re.compile(r"기존|종전|개정\s*전|이전에는|그동안|해왔|했었|였으나|이었으나|중이나")
+# 주장(안내)에서 과거를 말하는 표현. 질문용 PAST와 달리 "올해부터"는 현재 기준이다
+_CLAIM_PAST = re.compile(r"작년|재작년|예전|전에는|전엔|옛날|원래는|지난해")
+_HEDGE = re.compile(r"미확정|확정되지\s*않|확정된\s*(건|것은)\s*아니|예정|발표|검토\s*중|아직")
+
+
+def _claims(text: str) -> list[str]:
+    out = []
+    for s in _SPLIT.split(text):
+        s = (s or "").strip()
+        if len(s) >= 5:
+            out.append(s)
+    return out or ([text.strip()] if text.strip() else [])
+
+
+def _best_sentence(hits: list[dict], kind: str, terms: list[str]) -> tuple[str, dict | None, set[float]]:
+    """근거 조각들에서 같은 종류의 숫자가 있고 질문 단어가 가장 많이 겹치는 문장."""
+    best, src, best_vals, best_score = "", None, set(), -1.0
+    for rank, h in enumerate(hits):
+        for s in sentences(h["text"]):
+            vals = quantities(s).get(kind)
+            if not vals or (h["status"] == "current" and _PAST_SENT.search(s)):
+                continue
+            score = len(term_hits(terms, s)) * 2 + len(term_hits(terms, h.get("heading", ""))) - rank * 0.5
+            # 변경 대조 문장("8세 미만 → 9세 미만")은 옛 값과 새 값이 같이 있어 판정에 쓰지 않는다
+            if re.search(r"→|에서\s*\S+\s*(으로|로)\s*(확대|상향|변경|인상)", s):
+                score -= 3
+            if score > best_score:
+                best, src, best_vals, best_score = s, h, vals, score
+    return best, src, best_vals
+
+
+def _value_in(hits: list[dict], kind: str, vals: set[float], terms: list[str]) -> tuple[str, dict] | None:
+    """said 값이 들어 있고 질문 단어와도 겹치는 문장 (이전 판·미확정 문서에서 찾을 때)."""
+    for h in hits:
+        for s in sentences(h["text"]):
+            if h["status"] == "current" and _PAST_SENT.search(s):
+                continue
+            if vals & quantities(s).get(kind, set()) and term_hits(terms, s + " " + h.get("heading", "")):
+                return s, h
+    return None
+
+
+def _check_claim(kb: KB, claim: str, context: str, speaker: str) -> dict:
+    said = korean_numbers(claim)
+    q = f"{context} {said}".strip()
+    terms = key_terms(expand_query(kb.kb_id, q))   # 용어집으로 넓힌 단어로 근거 문장을 고른다
+    trig = time_trigger(said)
+    trig = "future" if trig == "future" else ("past" if _CLAIM_PAST.search(said) else "")
+    scope = "past" if trig == "past" else "current"
+    hits = kb.search(q, k=5, scope=scope, kinds=("body", "press", "form"))
+    _, matched = _relevance(q, "", hits, kb.kb_id)
+    res: dict = {"text": claim}
+    sq = quantities(said)
+    is_safety = bool(SAFETY.search(claim))
+
+    if trig == "future":
+        unc = kb.search(q, k=3, scope="unconfirmed")
+        hit = None
+        for kind, vals in sq.items():
+            hit = hit or _value_in(unc, kind, vals, terms)
+        if hit and not _HEDGE.search(claim):
+            s, h = hit
+            res.update(verdict="contradicted", reason_code="UNCONFIRMED_AS_FACT",
+                       evidence=_ev(h, terms, quote=s[:QUOTE_CHARS]),
+                       suggested_fix="아직 확정되지 않은 개편안입니다. 현재 기준을 먼저 안내하고 '확정되면 다시 안내'한다고 말하세요.")
+            return res
+        if hit:
+            s, h = hit
+            res.update(verdict="supported", reason_code="UNCONFIRMED_HEDGED", evidence=_ev(h, terms, quote=s[:QUOTE_CHARS]),
+                       note="미확정 개편안을 미확정이라고 밝혀 안내했습니다.")
+            return res
+
+    if not hits or not _enough(terms, matched):
+        res.update(verdict="unverifiable", reason_code="NO_EVIDENCE",
+                   reason="등록 문서에서 이 안내의 근거를 찾지 못했습니다.")
+        if is_safety:
+            res["reason_code"] = "UNSAFE_CLAIM"
+        return res
+
+    if sq:
+        verdicts = []
+        # 판정은 지침 본문을 먼저 본다. 보도자료는 "지금은 8세 미만이나 앞으로 상향" 같은 경과 설명이 많다
+        body = [h for h in hits if h.get("kind") in ("body", "form")]
+        hits = body or hits
+        for kind, vals in sq.items():
+            best, src, ev_vals = _best_sentence(hits, kind, terms)
+            if not src:
+                verdicts.append(("unverifiable", kind, None, None, ev_vals))
+                continue
+            if vals & ev_vals:
+                verdicts.append(("supported", kind, best, src, ev_vals))
+                continue
+            alt = _value_in(hits, kind, vals, terms)
+            if alt and len(term_hits(terms, alt[0])) >= 2 and not re.search(r"→|에서\s*\S+\s*(으로|로)", alt[0]):
+                verdicts.append(("supported", kind, alt[0], alt[1], vals))
+                continue
+            verdicts.append(("contradicted", kind, best, src, ev_vals))
+        bad = [v for v in verdicts if v[0] == "contradicted"]
+        if bad:
+            _, kind, best, src, ev_vals = bad[0]
+            res.update(verdict="contradicted", reason_code="VALUE_MISMATCH",
+                       said_value=show_values(kind, sq[kind]), document_value=show_values(kind, ev_vals),
+                       evidence=_ev(src, terms, quote=best[:QUOTE_CHARS]))
+            if scope == "current":
+                old = kb.search(q, k=5, scope="past", kinds=("body", "form"))
+                hit = _value_in(old, kind, sq[kind], terms)
+                if hit:
+                    res["reason_code"] = "OUTDATED_VERSION"
+                    res["outdated_evidence"] = _ev(hit[1], terms, quote=hit[0][:QUOTE_CHARS])
+            res["suggested_fix"] = (f"{src['doc_label']}({src['version']}) 기준으로 {show_values(kind, ev_vals)}입니다. "
+                                    "evidence.quote를 바탕으로 정정 문장을 만드세요.")
+            return res
+        good = [v for v in verdicts if v[0] == "supported"]
+        if good:
+            _, kind, best, src, _ = good[0]
+            res.update(verdict="supported", reason_code="OK", evidence=_ev(src, terms, quote=best[:QUOTE_CHARS]))
+            if trig == "past":
+                res["note"] = "이전 판 기준과 일치합니다(과거 사실로서 맞음). 현재 기준은 다를 수 있습니다."
+            return res
+        res.update(verdict="unverifiable", reason_code="NO_EVIDENCE",
+                   reason="같은 종류의 값(금액·나이·기간 등)을 문서에서 찾지 못했습니다.",
+                   evidence=_ev(hits[0], terms))
+        return res
+
+    # 숫자 없는 안내: 규칙으로 맞고 틀림을 단정하지 않는다 → 근거를 붙여 warn 등급으로 넘긴다
+    res.update(verdict="unverifiable", reason_code="NEEDS_REVIEW",
+               reason="숫자가 없는 서술형 안내라 규칙 비교를 하지 않았습니다. 근거 원문과 뜻이 같은지 직접 확인하세요.",
+               evidence=_ev(hits[0], terms))
+    if is_safety:
+        res["reason_code"] = "UNSAFE_CLAIM"
+        res["reason"] = "안전(알레르기·성분) 관련 단정은 근거 원문과 그대로 일치할 때만 안내하세요."
+    elif RESTRICT.search(claim):
+        res["reason"] = "제한·불가 표현이 있는 안내입니다. " + res["reason"]
+    return res
+
+
+def check_utterance(kb_id: str, utterance: str, speaker: str = "human", context: str = "") -> dict:
+    kb = REG.get(kb_id)
+    if kb is None:
+        return _no_kb(kb_id)
+    speaker = "ai" if str(speaker).lower() in ("ai", "agent", "bot", "에이전트") else "human"
+    claims = []
+    for c in _claims(utterance or ""):
+        informative = quantities(c) or RESTRICT.search(c) or SAFETY.search(c) or len(c) >= 12
+        if informative:
+            claims.append(_check_claim(kb, c, context or "", speaker))
+    if not claims:
+        return {"overall": "pass", "claims": [], "note": "확인할 사실(숫자·조건·가능 여부)이 없는 발화입니다.",
+                "trace_id": _trace(kb, "check", utterance, speaker, context)}
+    fail = any(c["verdict"] == "contradicted" for c in claims) or any(c["reason_code"] == "UNSAFE_CLAIM" for c in claims)
+    if speaker == "ai" and any(c["reason_code"] == "NO_EVIDENCE" for c in claims):
+        fail = True
+    warn = any(c["verdict"] == "unverifiable" for c in claims)
+    overall = "fail" if fail else ("warn" if warn else "pass")
+    out = {"overall": overall, "speaker": speaker, "claims": claims,
+           "trace_id": _trace(kb, "check", utterance, speaker, context)}
+    if overall == "fail" and speaker == "ai":
+        out["action"] = "이 답변은 내보내지 마세요. 근거 있는 부분만 다시 쓰거나, 근거가 없으면 handoff_memo로 사람에게 넘기세요."
+    elif overall == "fail":
+        out["action"] = "담당자에게 경고하고 suggested_fix와 evidence로 정정 문장을 제시하세요."
+    return out
+
+
+# ---------------------------------------------------------------- 5. compare_versions
+
+def _pick_future(chunks: list[dict], q: str) -> tuple[str, dict | None]:
+    words = set(re.findall(r"[가-힣]{2,}", q))
+    nums = set(re.findall(r"\d+(?:\.\d+)?", q))
+    best, best_score, src = "", 0.0, None
+    for c in chunks:
+        for s in sentences(c["text"]):
+            if len(s) < 15 or s.startswith("※"):
+                continue
+            score = sum(w in s for w in words) + 3 * sum(
+                bool(re.search(rf"(?<![\d.]){re.escape(n)}(?![\d.])", s)) for n in nums)
+            if score > best_score:
+                best, best_score, src = s, score, c
+    return best, src
+
+
+def compare_versions(kb_id: str, topic: str, keywords: str = "") -> dict:
+    kb = REG.get(kb_id)
+    if kb is None:
+        return _no_kb(kb_id)
+    topic = (topic or "").strip()
+    q = f"{korean_numbers(topic)} {keywords}".strip()
+    terms = key_terms(q)
+    trace = _trace(kb, "compare", topic, keywords)
+    fams = kb.families_with_versions()
+    out: dict = {"trace_id": trace, "kb_id": kb.kb_id, "topic": topic}
+
+    pairs = []
+    if fams:
+        new_hits = [h for h in kb.search(q, k=8, scope="current", kinds=("body",)) if h["family"] in fams]
+        _, matched = _relevance(q, "", new_hits[:3], kb.kb_id)
+        if new_hits and _enough(terms, matched):
+            for h in new_hits[:1 if time_trigger(topic) == "future" else 2]:
+                cands = kb.search(q, k=20, scope="past", family=h["family"], kinds=("body",))
+                if not cands:
+                    cands = kb.search(h["text"][:400], k=20, scope="past", family=h["family"], kinds=("body",))
+                ranked = kb.similar(h["_i"], cands)
+                if not ranked:
+                    continue
+                old = ranked[0]
+                nq = excerpt(h["text"], terms, QUOTE_CHARS)
+                oq = excerpt(old["text"], terms + key_terms(nq)[:20], QUOTE_CHARS)   # 새 판 문구와 같은 자리를 잘라 온다
+                nv, ov = quantities(nq), quantities(oq)
+                diffs = []
+                for kind in sorted(set(nv) | set(ov)):
+                    a, b = ov.get(kind, set()), nv.get(kind, set())
+                    if a != b and a and b:
+                        diffs.append({"kind": kind, "only_old": show_values(kind, a - b) if a - b else "",
+                                      "only_new": show_values(kind, b - a) if b - a else ""})
+                pairs.append({"old": _ev(old, terms, quote=oq), "new": _ev(h, terms, quote=nq),
+                              "value_differences": diffs, "same_text": norm(nq) == norm(oq)})
+    out["version_pairs"] = pairs
+    ch = kb.search(q, k=1, scope="current", kinds=("change",))
+    if ch and _enough(terms, _relevance(q, "", ch, kb.kb_id)[1]):
+        out["change_table"] = _ev(ch[0], terms)
+        out["change_table"]["how_to_read"] = "변경 대조표: 왼쪽(또는 앞)이 개정 전, 오른쪽(또는 뒤)이 개정 후."
+
+    unc = kb.search(q, k=3, scope="unconfirmed")
+    if unc and _enough(terms, _relevance(q, "", unc, kb.kb_id)[1]):
+        s, src = _pick_future(unc, q)
+        if src:
+            applies = next((x for c in [d for d in kb.chunks if d["doc_id"] == src["doc_id"]]
+                            for x in sentences(c["text"]) if "부터" in x and ("적용" in x or "출생아" in x)), "")
+            out["unconfirmed"] = {**_ev(src, terms, quote=s[:QUOTE_CHARS]),
+                                  "applies": applies[:200],
+                                  "warning": "미확정 개편안입니다. 확정된 기준처럼 안내하면 안 됩니다(UNCONFIRMED_AS_FACT)."}
+    if not pairs and "unconfirmed" not in out and "change_table" not in out:
+        out.update(status="NO_EVIDENCE",
+                   reason=("판이 둘 이상인 문서에서 이 주제를 찾지 못했습니다." if fams
+                           else "이 묶음에는 같은 문서의 여러 판이 없습니다. ingest_docs로 다른 판(version)을 등록하면 비교할 수 있습니다."))
+        return out
+    out["status"] = "OK"
+    out["how_to_answer"] = ("현재 기준(new)을 먼저 말하고 이전 기준(old)은 비교로 덧붙인다. unconfirmed가 있으면 '아직 확정되지 않았다'고"
+                            " 반드시 밝힌다. 숫자는 quote에 있는 그대로.")
+    return out
+
+
+# ---------------------------------------------------------------- 6·7. 통화 대본
+
+_LINE = re.compile(r"^\s*[\[\(]?\s*(담당자|공무원|직원|상담원|상담사|사장님|사장|점원|AI|에이전트|민원인|손님|고객|시민|주민)\s*[\]\)]?\s*[:：]?\s*(.+)$")
+_STAFF = {"담당자", "공무원", "직원", "상담원", "상담사", "사장님", "사장", "점원", "AI", "에이전트"}
+_INFO = re.compile(r"\d|지급|신청|신고|가능|돼요|되요|나와|들어가|들어와|써야|쓰셔야|정지|소급|필요|가져|계좌|포인트|카드|"
+                   r"온라인|방문|서류|끊|까지|부터|이내|안에|원|휴무|영업|주문|포장|함유|들어|없|있")
+_FILLER = re.compile(r"^((네|예|아|음|어|그러니까|그게|아이고)[\s,.]+|(죄송해요|죄송합니다|정정할게요|정정하면|정정드리면)[\s,.]*)")
+_PHONE = re.compile(r"01[016789][-\s.]?\d{3,4}[-\s.]?\d{4}")
+
+
+def parse_transcript(transcript: str) -> list[dict]:
+    turns = []
+    for line in (transcript or "").splitlines():
+        m = _LINE.match(line)
+        if m:
+            turns.append({"speaker": "staff" if m.group(1) in _STAFF else "customer", "text": m.group(2).strip()})
+        elif line.strip() and turns:
+            turns[-1]["text"] += " " + line.strip()
+    return turns
+
+
+def _clean_said(text: str) -> str:
+    s, prev = text.strip(), None
+    while s != prev:
+        prev, s = s, _FILLER.sub("", s).strip()
+    return s
+
+
+def call_summary_sms(kb_id: str, transcript: str, office: str = "") -> dict:
+    kb = REG.get(kb_id)
+    if kb is None:
+        return _no_kb(kb_id)
+    turns = parse_transcript(transcript)
+    trace = _trace(kb, "sms", transcript, office)
+    if not turns:
+        return {"status": "ERROR", "trace_id": trace,
+                "error": "대본을 읽지 못했습니다. 줄마다 '[민원인] …', '[담당자] …'(또는 손님/직원/AI)처럼 화자를 붙여 주세요."}
+    items, excluded, prev_q = [], [], ""
+    for t in turns:
+        if t["speaker"] == "customer":
+            prev_q = t["text"]
+            continue
+        said = _clean_said(t["text"])
+        if len(said) < 6 or not _INFO.search(said):
+            continue
+        r = check_utterance(kb.kb_id, said, "human", prev_q)
+        bad = [c for c in r.get("claims", []) if c["verdict"] == "contradicted" or c["reason_code"] == "UNSAFE_CLAIM"]
+        if bad:
+            c = bad[0]
+            excluded.append({"said": said, "reason_code": c["reason_code"],
+                             "document_value": c.get("document_value", ""),
+                             "evidence": _cite(c["evidence"]) if c.get("evidence") else ""})
+            continue
+        sup = [c for c in r.get("claims", []) if c["verdict"] == "supported" and c.get("evidence")]
+        rev = [c for c in r.get("claims", []) if c["reason_code"] == "NEEDS_REVIEW" and c.get("evidence")]
+        if sup:
+            items.append({"text": said, "check": "supported", "evidence": _cite(sup[0]["evidence"]),
+                          "version": sup[0]["evidence"]["version"]})
+        elif rev:
+            items.append({"text": said, "check": "근거 문서 있음(서술형, 담당자 확인)", "evidence": _cite(rev[0]["evidence"]),
+                          "version": rev[0]["evidence"]["version"]})
+        else:
+            excluded.append({"said": said, "reason_code": "NO_EVIDENCE", "document_value": "", "evidence": ""})
+    header = f"[{office or '안내'}]"
+    if not items:
+        return {"status": "OK", "trace_id": trace, "sms_long": "", "sms_short": "", "items": [], "excluded": excluded,
+                "note": "문자로 보낼 근거 있는 안내가 없습니다."}
+    lines = [f"{header} 오늘 통화로 안내드린 내용입니다."]
+    for n, it in enumerate(items, 1):
+        lines.append(f"{n}. {it['text']}\n   (근거: {it['evidence']}, {it['version']} 기준)")
+    lines.append("※ 담당자 확인 후 발송됩니다. 문의는 다시 연락 주세요.")
+    short = f"{header} "
+    for it in items:
+        cand = short + it["text"] + " "
+        if len(cand) > 90:
+            short += "외"
+            break
+        short = cand
+    return {"status": "OK", "trace_id": trace, "sms_long": "\n".join(lines), "sms_short": short.strip(),
+            "items": items, "excluded": excluded,
+            "how_to_answer": ("sms_long을 그대로 보여 주고, excluded가 있으면 '근거와 다른 안내 N건은 문자에서 뺐다'고 이유와 함께 알린다."
+                              " 문자 내용을 새로 지어 넣지 말 것.")}
+
+
+def handoff_memo(transcript: str, unanswered: str = "", store_name: str = "") -> dict:
+    turns = parse_transcript(transcript)
+    if not turns and transcript.strip():
+        turns = [{"speaker": "customer", "text": transcript.strip()}]
+    questions = [t["text"] for t in turns if t["speaker"] == "customer" and
+                 re.search(r"\?|요$|나요|까요|가요|돼요|되나|있어요|해요", t["text"])]
+    phones = sorted(set(_PHONE.findall(transcript or "")))
+    pending = [u.strip(" -•") for u in re.split(r"[\n;]|(?<=[?？])\s*", unanswered or "") if u.strip(" -•")]
+    lines = [f"[{store_name or '매장'}] 전화 문의 전달 메모"]
+    lines.append("■ 손님 질문: " + (" / ".join(questions) if questions else "(질문 없음)"))
+    lines.append("■ AI가 답하지 못한 것: " + (" / ".join(pending) if pending else "(없음)"))
+    lines.append("■ 연락처: " + (", ".join(phones) if phones else "남기지 않음 (다시 연락 오면 확인 필요)"))
+    lines.append("■ 이유: 등록 문서(매장 정보)에 근거가 없어 AI가 답하지 않았습니다.")
+    return {"status": "OK", "trace_id": _trace(None, "handoff", transcript, unanswered, store_name),
+            "memo": "\n".join(lines), "questions": questions, "unanswered": pending, "contact": phones,
+            "how_to_answer": "손님에게는 '사장님께 전달해 드릴게요'라고만 하고, memo는 사장님용으로 그대로 보여 준다."}
