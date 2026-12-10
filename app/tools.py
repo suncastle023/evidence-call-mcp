@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 
+from . import photo_specs
 from .kb import KB, MAX_INGEST_CHARS, Registry, add_document, expand_query
 from .textutil import (LOOKUP, RESTRICT, SAFETY, age_hints, excerpt, key_terms, korean_numbers, norm, quantities,
                        sentences, show_values, term_hits, time_trigger)
@@ -193,7 +194,7 @@ def _claims(text: str) -> list[str]:
     out = []
     for s in _SPLIT.split(text):
         s = (s or "").strip()
-        if len(s) >= 5:
+        if len(s) >= 5 or photo_specs.COUNT_CLAIM.fullmatch(s):
             out.append(s)
     return out or ([text.strip()] if text.strip() else [])
 
@@ -266,6 +267,68 @@ def _check_safety(res: dict, claim: str, full: str, context: str, hits: list[dic
     return res
 
 
+# Compare elapsed calendar months only when the statement applies a photo-age
+# rule to an individual photo. A policy restatement stays on the original path.
+_PHOTO_AGE = re.compile(r"(?:\d+\s*개월\s*전|찍은\s*지\s*\d+\s*개월)")
+_PHOTO_LIMIT = re.compile(r"(\d+)\s*개월\s*(이내|미만)")
+_PHOTO_ASSESSMENT = re.compile(
+    r"(?:정확히\s*)?(?P<months>\d+)\s*개월\s*전(?:에)?\s*(?:찍은\s*)?(?:본인\s*)?사진[은는이가]\s*"
+    # "6개월 이내 조건에"처럼 기준을 같이 말하면 그 기준도 근거와 맞는지 본다.
+    r"(?:촬영\s*)?(?:(?P<said_limit>\d+)\s*개월\s*(?P<said_op>이내|미만)(?:의)?\s*)?(?:촬영\s*)?"
+    r"(?:시기|기간|기한)?\s*(?:조건|기준|요건)에\s*"
+    r"(?P<judgment>맞습니다|맞아요|맞지\s*않습니다|맞지\s*않아요|안\s*맞습니다|안\s*맞아요)[.!]?"
+)
+_PHOTO_TOO_OLD = re.compile(
+    r"찍은\s*지\s*(?P<months>\d+)\s*개월(?:이면|이라서|이어서)\s*"
+    r"(?:제출\s*)?사진으로\s*쓰기엔\s*(?:너무\s*)?오래(?:됐어요|됐습니다)[.!]?"
+)
+
+
+_PHOTO_ACCEPTANCE = re.compile(
+    r"(?P<months>\d+)\s*개월\s*전(?:에)?\s*(?:찍은\s*)?사진으로도?\s*"
+    r"재발급(?:을|이)?\s*(?:할\s*수\s*있어요|가능합니다)[.!]?"
+)
+
+
+def _photo_age_check(said, hits, terms):
+    if not _PHOTO_AGE.search(said) or "사진" not in said:
+        return None
+    unknown = dict(verdict="unverifiable", reason_code="NEEDS_REVIEW",
+                   reason="사진의 촬영 시점, 적용 기준 또는 발언의 결론을 하나로 특정할 수 없습니다.")
+    blanket_acceptance = _PHOTO_ACCEPTANCE.fullmatch(said)
+    assessment = _PHOTO_ASSESSMENT.fullmatch(said) or _PHOTO_TOO_OLD.fullmatch(said) or blanket_acceptance
+    if not assessment:
+        return unknown
+    limits = {}
+    for hit in hits:
+        if hit.get("status") != "current" or hit.get("kind") not in ("body", "form"):
+            continue
+        for sentence in sentences(hit["text"]):
+            if not all(word in sentence for word in ("사진", "촬영")) or _PAST_SENT.search(sentence):
+                continue
+            for value, operator in _PHOTO_LIMIT.findall(sentence):
+                limits[(int(value), operator)] = (hit, sentence)
+    if len(limits) != 1:
+        return unknown
+    (limit, operator), (hit, quote) = next(iter(limits.items()))
+    months = int(assessment["months"])
+    said_limit = assessment.groupdict().get("said_limit")
+    if said_limit and (int(said_limit), assessment["said_op"]) != (limit, operator):
+        return dict(verdict="contradicted", reason_code="VALUE_MISMATCH",
+                    reason=f"말한 기준은 {said_limit}개월 {assessment['said_op']}, 근거의 기준은 {limit}개월 {operator}입니다.",
+                    evidence=_ev(hit, terms, quote=quote[:QUOTE_CHARS]))
+    eligible = months <= limit if operator == "이내" else months < limit
+    if blanket_acceptance and eligible:
+        return dict(unknown, reason="촬영 시기는 맞지만 다른 제출 요건이나 재발급 가능 여부는 확인되지 않았습니다.",
+                    evidence=_ev(hit, terms, quote=quote[:QUOTE_CHARS]))
+    affirmative = bool(blanket_acceptance) or assessment.groupdict().get("judgment") in ("맞습니다", "맞아요")
+    correct = eligible == affirmative
+    return dict(verdict="supported" if correct else "contradicted",
+                reason_code="OK" if correct else "CONDITION_MISMATCH",
+                reason=f"촬영 후 {months}개월. 근거의 {limit}개월 {operator} 조건 충족 여부: {eligible}.",
+                evidence=_ev(hit, terms, quote=quote[:QUOTE_CHARS]))
+
+
 def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "") -> dict:
     said = korean_numbers(claim)
     q = f"{context} {said}".strip()
@@ -296,12 +359,26 @@ def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "")
                        note="미확정 개편안을 미확정이라고 밝혀 안내했습니다.")
             return res
 
+    if hits and scope == "current" and not trig and not is_safety:
+        spec = photo_specs.verify(said, context, hits)
+        if spec:
+            verdict, reason_code, source, quote = spec
+            res.update(verdict=verdict, reason_code=reason_code)
+            if source:
+                res["evidence"] = _ev(source, terms, quote=quote[:QUOTE_CHARS])
+            return res
+
     if not hits or not _enough(terms, matched):
         res.update(verdict="unverifiable", reason_code="NO_EVIDENCE",
                    reason="등록 문서에서 이 안내의 근거를 찾지 못했습니다.")
         if is_safety:
             res["reason_code"] = "UNSAFE_CLAIM"
         return res
+
+    if scope == "current" and not trig and not is_safety:
+        photo_check = _photo_age_check(said, hits, terms)
+        if photo_check is not None:
+            return dict(res, **photo_check)
 
     if sq:
         verdicts = []
@@ -369,12 +446,15 @@ def check_utterance(kb_id: str, utterance: str, speaker: str = "human", context:
         return _no_kb(kb_id)
     speaker = "ai" if str(speaker).lower() in ("ai", "agent", "bot", "에이전트") else "human"
     claims = []
-    for c in _claims(utterance or ""):
-        informative = quantities(c) or RESTRICT.search(c) or SAFETY.search(c) or len(c) >= 12
+    text = utterance or ""
+    if "사진" in text + (context or ""):
+        text = photo_specs.CORRECTION.sub("\n", text)
+    for c in _claims(text):
+        informative = photo_specs.COUNT_CLAIM.fullmatch(c) or photo_specs.SIZE_CLAIM.fullmatch(photo_specs.normalized(c)) or quantities(c) or RESTRICT.search(c) or SAFETY.search(c) or len(c) >= 12
         if informative:
             claims.append(_check_claim(kb, c, context or "", speaker, utterance))
     if not claims:
-        return {"overall": "pass", "claims": [], "note": "확인할 사실(숫자·조건·가능 여부)이 없는 발화입니다.",
+        return {"overall": "warn", "reason_code": "NO_CLAIMS", "claims": [], "note": "확인할 사실(숫자·조건·가능 여부)이 없는 발화입니다.",
                 "trace_id": _trace(kb, "check", utterance, speaker, context)}
     fail = any(c["verdict"] == "contradicted" for c in claims) or any(c["reason_code"] == "UNSAFE_CLAIM" for c in claims)
     # 안전 안내는 사람이 해도 근거 확인이 안 되면 fail

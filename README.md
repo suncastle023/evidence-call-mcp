@@ -29,6 +29,7 @@
 uv venv .venv --python 3.12; uv pip install --python .venv -r requirements.txt
 $env:DATA_DIR="data"; $env:STORE_DIR=".store"; .venv\Scripts\python -m app.server   # http://localhost:8000/mcp
 .venv\Scripts\python -m tests.run_scenarios          # 시나리오 15개 + 재현성
+.venv\Scripts\python -m unittest tests.test_photo_specs   # 사진 수량·규격·촬영 시기 (data/initial-store 사용)
 .venv\Scripts\python -m tests.mcp_client_check http://localhost:8000/mcp
 ```
 
