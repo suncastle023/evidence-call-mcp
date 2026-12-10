@@ -28,7 +28,7 @@
 ```powershell
 uv venv .venv --python 3.12; uv pip install --python .venv -r requirements.txt
 $env:DATA_DIR="data"; $env:STORE_DIR=".store"; .venv\Scripts\python -m app.server   # http://localhost:8000/mcp
-.venv\Scripts\python -m tests.run_scenarios          # 시나리오 37개 + 재현성 + 인용 원문 확인
+.venv\Scripts\python -m tests.run_scenarios          # 시나리오 41개 + 재현성 + 인용 원문 확인
 .venv\Scripts\python -m unittest tests.test_photo_specs   # 사진 수량·규격·촬영 시기 (data/initial-store 사용)
 .venv\Scripts\python -m tests.mcp_client_check http://localhost:8000/mcp
 ```
@@ -44,6 +44,17 @@ $env:DATA_DIR="data"; $env:STORE_DIR=".store"; .venv\Scripts\python -m app.serve
 | 컨테이너 포트 | `8000` |
 | 환경 변수·시크릿 | 없음 (외부 API를 부르지 않음) |
 | 엔드포인트 | `/mcp` (Streamable HTTP, stateless), 상태 확인 `GET /health` |
+
+## 알려진 한계
+
+- **규칙 기반 검색·판정.** 모델 없이 BM25와 묶음별 용어집으로 찾기 때문에, 문서와 용어집에 없는 구어 표현은 놓칠 수 있습니다(예: 질문의 단어가 문서에 하나도 없으면 `NO_EVIDENCE`). 같은 입력에 같은 결과가 나오게 하려고 고른 방식입니다.
+- **단어 일부 일치로 엉뚱한 근거가 붙을 수 있음.** 단어가 문서 단어의 일부이면 맞은 것으로 봅니다. 그래서 "환불은 몇 시간 걸려요?"의 "시간"이 "영업시간"에 걸려 영업시간 근거가 돌아옵니다. 에이전트 지시문은 quote에 답이 없으면 모른다고 하게 되어 있습니다.
+- **숫자 없는 서술형 안내는 사람 확인으로 넘김.** 금액·나이·기간·시각·날짜는 문서 값과 대조하지만, "해외 배송도 가능합니다"처럼 숫자가 없는 말은 `warn / NEEDS_REVIEW`로 둡니다.
+- **대본에는 화자 표시가 필요함.** `call_summary_sms`는 `고객:`, `[담당자]`처럼 쌍점이나 괄호가 붙은 화자 표시로 발화를 나눕니다. 한 줄에 이어 써도 나누지만, 화자 표시가 없으면 오류를 돌려줍니다.
+- **문자 초안은 문서 문장 그대로.** 서버는 근거를 통과한 안내 문장을 그대로 옮기고, 에이전트도 고쳐 쓰지 않게 했습니다. 그래서 문자 말투로 다듬어져 있지는 않습니다.
+- **kb_id는 꼭 넘겨야 함.** 비우거나 없는 kb_id를 넘기면 다른 묶음으로 넘어가지 않고 `ERROR`와 사용할 수 있는 kb_id 목록을 돌려줍니다. 에이전트 지시문은 모드 A는 `welfare`, 모드 B는 `cafe`를 기본값으로 씁니다.
+- **등록 문서 보관.** `ingest_docs`로 넣은 문서는 컨테이너 안 `/tmp/evidence-kb`에 저장됩니다. 서버 프로세스만 다시 뜨면 남지만, 다시 배포해서 컨테이너가 새로 만들어지면 사라집니다. 이미지에 넣은 `data/initial-store`는 남습니다.
+- **PDF·HWP와 음성(STT/TTS)은 지원하지 않음.** 문서는 텍스트·마크다운·CSV로 넣고, 통화는 텍스트 대본으로 다룹니다.
 
 ## 데이터와 출처
 

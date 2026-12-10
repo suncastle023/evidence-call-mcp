@@ -11,7 +11,7 @@ import json
 import re
 
 from . import photo_specs, records
-from .kb import KB, MAX_INGEST_CHARS, Registry, add_document, expand_query
+from .kb import KB, MAX_INGEST_CHARS, Registry, add_document, expand_query, intent_terms
 from .textutil import (LOOKUP, RESTRICT, SAFETY, age_hints, excerpt, key_terms, korean_numbers, norm, quantities,
                        sentences, show_values, term_hits, time_trigger)
 
@@ -103,6 +103,7 @@ def ingest_docs(content: str, doc_label: str, version: str = "", effective_from:
 def _relevance(question: str, keywords: str, hits: list[dict], kb_id: str = "") -> tuple[list[str], list[str]]:
     """질문(+검색어+용어집) 단어 중 근거 조각에 실제로 있는 것. 용어집 단어만 맞은 경우는 matched에서 표시해 둔다."""
     own = key_terms(f"{question} {keywords}")
+    own += [t for t in intent_terms(kb_id, question) if t not in own]
     terms = key_terms(expand_query(kb_id, f"{question} {keywords}")) if kb_id else own
     text = " ".join(f"{h['doc_label']} {h.get('heading', '')} {h['text']}" for h in hits)
     matched = term_hits(terms, text)
@@ -644,7 +645,11 @@ def compare_versions(kb_id: str, topic: str, keywords: str = "") -> dict:
 
 # ---------------------------------------------------------------- 6·7. 통화 대본
 
-_LINE = re.compile(r"^\s*[\[\(]?\s*(담당자|공무원|직원|상담원|상담사|사장님|사장|점원|AI|에이전트|민원인|손님|고객|시민|주민)\s*[\]\)]?\s*[:：]?\s*(.+)$")
+_SPEAKERS = r"(담당자|공무원|직원|상담원|상담사|사장님|사장|점원|AI|에이전트|민원인|손님|고객|시민|주민)"
+_LINE = re.compile(r"^\s*[\[\(]?\s*" + _SPEAKERS + r"\s*[\]\)]?\s*[:：]?\s*(.+)$")
+# 한 줄에 여러 발화가 붙은 경우 ("고객: … 상담원: …", "[민원인] … [담당자] …") 화자 표시 앞에서 줄을 나눈다.
+# 본문 속 "직원이 안내" 같은 말과 구분하려고 괄호나 쌍점이 붙은 화자 표시만 본다.
+_INLINE_SPEAKER = re.compile(r"\s+(?=[\[\(]\s*" + _SPEAKERS + r"\s*[\]\)]|" + _SPEAKERS + r"\s*[:：])")
 _STAFF = {"담당자", "공무원", "직원", "상담원", "상담사", "사장님", "사장", "점원", "AI", "에이전트"}
 _INFO = re.compile(r"\d|지급|신청|신고|가능|돼요|되요|나와|들어가|들어와|써야|쓰셔야|정지|소급|필요|가져|계좌|포인트|카드|"
                    r"온라인|방문|서류|끊|까지|부터|이내|안에|원|휴무|영업|주문|포장|함유|들어|없|있")
@@ -654,7 +659,7 @@ _PHONE = re.compile(r"01[016789][-\s.]?\d{3,4}[-\s.]?\d{4}")
 
 def parse_transcript(transcript: str) -> list[dict]:
     turns = []
-    for line in (transcript or "").splitlines():
+    for line in _INLINE_SPEAKER.sub("\n", transcript or "").splitlines():
         m = _LINE.match(line)
         if m:
             turns.append({"speaker": "staff" if m.group(1) in _STAFF else "customer", "text": m.group(2).strip()})

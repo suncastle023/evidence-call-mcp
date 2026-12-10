@@ -88,6 +88,19 @@ def expand_query(kb_id: str, query: str) -> str:
     return f"{query} {' '.join(extra)}" if extra else query
 
 
+# 질문 표현 자체가 주제를 가리키는 경우 ("몇 시까지 해요?" → 영업시간).
+# 여기 단어는 질문에서 나온 단어로 친다. "얼마"처럼 여러 주제에 걸치는 말은 넣지 않는다.
+INTENT: dict[str, list[tuple[re.Pattern, str]]] = {
+    "cafe": [
+        (re.compile(r"몇 ?시(?!간)|영업|문 ?(열|닫)|오픈"), "영업시간"),
+    ],
+}
+
+
+def intent_terms(kb_id: str, query: str) -> list[str]:
+    return [t for pat, t in INTENT.get(kb_id, []) if pat.search(query)]
+
+
 # ---------------------------------------------------------------- 조각 종류 (지침 문서용)
 
 _LAW = re.compile(r"제\d+조")
