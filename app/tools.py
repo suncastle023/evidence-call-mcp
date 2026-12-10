@@ -229,6 +229,10 @@ def _value_in(hits: list[dict], kind: str, vals: set[float], terms: list[str]) -
 _GENERIC_SAFETY = {"알레르기", "알러지", "성분"}
 _NEG = re.compile(r"않|없|안\s*(들어|넣|써|씁)|미사용|빠져|빼고")
 _CAUTION = re.compile(r"같은\s*(주방|공간|설비|시설)|교차\s*오염|미량|혼입")
+# "성분 정보를 확인해 보고 안내드리겠습니다"처럼 확인 후 알려 주겠다는 말 (단정이 아니다)
+_DEFER = re.compile(r"(확인|알아)\S*\s*(보고|본\s*(뒤|후)|봐서|후에?|하고|해서|드리고)\s*(\S+\s*)?(안내|연락|알려|말씀)"
+                    r"|(확인|알아)\S*\s*(해\s*)?(드릴게요|드리겠습니다)")
+_ASSERT = re.compile(r"들어(가|있|갑)|함유|포함|있어요|있습니다|없어요|없습니다|않아요|않습니다|안\s*들어")
 
 
 def _check_safety(res: dict, claim: str, full: str, context: str, hits: list[dict], terms: list[str]) -> dict:
@@ -278,6 +282,11 @@ def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "")
     res: dict = {"text": claim}
     sq = quantities(said)
     is_safety = bool(SAFETY.search(claim))
+
+    if _DEFER.search(said) and not sq and not _ASSERT.search(said):
+        res.update(verdict="supported", reason_code="OK",
+                   reason="확인한 뒤 안내하겠다는 말이라 사실을 단정하지 않았습니다.")
+        return res
 
     if trig == "future":
         unc = kb.search(q, k=3, scope="unconfirmed")

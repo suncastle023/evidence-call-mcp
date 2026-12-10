@@ -272,13 +272,21 @@ def chunk_csv(text: str, doc_id: str) -> list[dict]:
     return chunks
 
 
+_THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+
+
 def detect_format(text: str, fmt: str) -> str:
     if fmt in ("csv", "markdown", "text"):
         return fmt
     lines = [l for l in text.strip().splitlines() if l.strip()]
-    if len(lines) >= 2 and all(l.count(",") >= 1 for l in lines[:5]) and not lines[0].startswith("#"):
-        return "csv"
-    return "markdown"
+    if len(lines) < 2 or lines[0].startswith("#"):
+        return "markdown"
+    # "19,800원" 같은 천 단위 쉼표는 칸 구분자가 아니다. 그것만 있는 줄이면 표로 보지 않는다.
+    if not all(_THOUSANDS.sub("", l).count(",") >= 1 for l in lines[:5]):
+        return "markdown"
+    # 표라면 앞 줄들의 칸 수가 같다 (따옴표로 감싼 "19,800"은 csv가 한 칸으로 읽는다).
+    widths = {len(r) for r in csv.reader(io.StringIO("\n".join(lines[:5])))}
+    return "csv" if len(widths) == 1 else "markdown"
 
 
 # ---------------------------------------------------------------- 저장소
