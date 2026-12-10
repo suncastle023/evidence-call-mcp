@@ -37,6 +37,16 @@ def check_on_return_docs(utterance: str, context: str = "") -> dict:
     return T.check_utterance(kb_id, utterance, "human", context) | {"_kb_id": kb_id}
 
 
+# 문서가 다루지 않는 대상("해외 배송")을 겹치는 말(배송)의 값과 비교하지 않는지 (가상 데이터)
+SHIPPING_DOC = ("# 배송 안내\n"
+                "제2조(배송비) 결제 금액이 30,000원 미만이면 배송비 3,000원을 받는다. 도서산간 지역은 추가 배송비 3,000원을 받는다.")
+
+
+def check_on_shipping_doc(utterance: str) -> dict:
+    kb_id = T.ingest_docs(SHIPPING_DOC, "가상 배송 안내", "2026판")["kb_id"]
+    return T.check_utterance(kb_id, utterance, "human") | {"_kb_id": kb_id}
+
+
 CASES = [
     # (이름, 함수, 인자, 확인 함수)
     ("A1 근거 카드: 초2 아동수당", T.answer_with_evidence,
@@ -128,6 +138,36 @@ CASES = [
     ("D3 제한 없는 상품은 규칙을 걸지 않음", check_on_return_docs,
      dict(utterance="캔버스 가방은 반품 가능해요."),
      lambda r: all(c["reason_code"] not in ("VALUE_MISMATCH", "MISSING_CONDITION") for c in r["claims"])),
+    ("E1 주제어 적은 틀린 시간 (숫자로 근거를 못 찾던 문제)", T.check_utterance,
+     dict(kb_id="cafe", utterance="저희는 평일 오전 7시부터 오후 10시까지 해요.", speaker="human"),
+     lambda r: r["overall"] == "fail" and r["claims"][0]["reason_code"] == "VALUE_MISMATCH"),
+    ("E1b 주제어 적은 맞는 시간", T.check_utterance,
+     dict(kb_id="cafe", utterance="저희는 평일 오전 8시부터 오후 9시까지 해요.", speaker="human"),
+     lambda r: r["overall"] == "pass"),
+    ("E2 숫자 없이 미확정 변경을 확정처럼", T.check_utterance,
+     dict(kb_id="welfare", utterance="내년부터 아동수당이 올라요.", speaker="human"),
+     lambda r: r["overall"] == "fail" and r["claims"][0]["reason_code"] == "UNCONFIRMED_AS_FACT"),
+    ("E2b 숫자 없이 미확정이라 밝힘", T.check_utterance,
+     dict(kb_id="welfare", utterance="내년에 아동수당 올리는 건 아직 확정되지 않았어요.", speaker="human"),
+     lambda r: r["overall"] == "pass" and r["claims"][0]["reason_code"] == "UNCONFIRMED_HEDGED"),
+    ("E3 문서에 없는 변경 계획 단정", T.check_utterance,
+     dict(kb_id="cafe", utterance="내년부터 영업시간이 바뀝니다.", speaker="human"),
+     lambda r: r["overall"] == "warn" and r["claims"][0]["reason_code"] == "UNCONFIRMED_AS_FACT"),
+    ("F1 문서에 없는 대상의 금액 (해외 배송)", check_on_shipping_doc,
+     dict(utterance="해외 배송은 7,000원입니다."),
+     lambda r: r["overall"] == "warn" and r["claims"][0]["reason_code"] == "NO_EVIDENCE"),
+    ("F1b 문서에 있는 대상의 틀린 금액", check_on_shipping_doc,
+     dict(utterance="도서산간 지역은 추가 배송비 5,000원이에요."),
+     lambda r: r["overall"] == "fail" and r["claims"][0]["reason_code"] == "VALUE_MISMATCH"),
+    ("F1c 문서에 없는 부사(매달)는 막지 않음", T.check_utterance,
+     dict(kb_id="welfare", utterance="아동수당은 매달 10만 원이에요.", speaker="human"),
+     lambda r: r["overall"] == "pass"),
+    ("G1 다른 메뉴 가격으로 통과시키지 않음 (카페라떼 4,500원)", T.check_utterance,
+     dict(kb_id="cafe", utterance="카페라떼는 4,500원이에요.", speaker="human"),
+     lambda r: r["overall"] == "fail" and "카페라떼" in r["claims"][0]["evidence"]["quote"]),
+    ("G1b 범위 금액의 앞 값 (월 10∼13만원 중 10만 원)", T.check_utterance,
+     dict(kb_id="welfare", utterance="아동수당은 1인당 월 10만 원이에요.", speaker="human"),
+     lambda r: r["overall"] == "pass"),
     ("B5 전달 메모", T.handoff_memo,
      dict(transcript="[손님] 다음 주 토요일에 15명 단체 예약 돼요?\n[AI] 사장님께 전달해 드릴게요. 연락처 남겨 주시겠어요?\n[손님] 010-1234-5678이요",
           unanswered="단체 예약 가능 여부", store_name="하루카페"),

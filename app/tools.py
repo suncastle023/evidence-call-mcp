@@ -187,6 +187,11 @@ _SPLIT = re.compile(r"(?<=[요다죠까\.\!\?])\s+|[\n;]")
 _PAST_SENT = re.compile(r"기존|종전|개정\s*전|이전에는|그동안|해왔|했었|였으나|이었으나|중이나")
 # 주장(안내)에서 과거를 말하는 표현. 질문용 PAST와 달리 "올해부터"는 현재 기준이다
 _CLAIM_PAST = re.compile(r"작년|재작년|예전|전에는|전엔|옛날|원래는|지난해")
+# 앞으로의 변경을 말하는 표현 ("내년부터 올라요", "곧 바뀝니다")
+_CHANGE = re.compile(r"바뀌|바뀔|바뀝|변경|오르|오를|올라|오릅|올리|올린|인상|인하|내려|내릴|내리|내린|달라|늘어|줄어|개편|폐지|없어지|없어집|생깁|생겨")
+_CHANGE_WORDS = re.compile(r"\S*(?:바뀌|바뀔|바뀝|변경|오르|오를|올라|오릅|올리|올린|인상|인하|내려|내릴|내리|내린|달라|늘어|줄어|개편|폐지|없어지|없어집|생깁|생겨)\S*"
+                           r"|내년\S*|후년\S*|앞으로|곧|조만간|다음\s*달\S*")
+_HEDGE_WORDS = re.compile(r"\S*(?:미확정|확정|예정|발표|검토|아직|않았|않아|아니)\S*|건|것은|거예요")
 _HEDGE = re.compile(r"미확정|확정되지\s*않|확정된\s*(건|것은)\s*아니|예정|발표|검토\s*중|아직")
 
 
@@ -333,6 +338,41 @@ def _photo_age_check(said, hits, terms):
                 evidence=_ev(hit, terms, quote=quote[:QUOTE_CHARS]))
 
 
+def _topic(text: str) -> str:
+    """숫자가 든 어절(9시부터·4,500원이에요)과 오전·오후를 뺀 주제 부분.
+    근거가 '같은 주제'인지는 주제어로만 본다. 숫자까지 세면 틀린 값을 말할수록 근거를 못 찾아
+    틀린 안내(fail)가 '근거 없음'(warn)으로 빠진다."""
+    return " ".join(w for w in text.split() if not re.search(r"\d", w) and w not in ("오전", "오후"))
+
+
+_CORPUS: dict[str, tuple[int, str]] = {}
+_STOP_WORDS = {"저희", "저희는", "제가", "여기", "거기", "그거", "이거", "네", "딱", "총"}
+
+
+_VERBAL = re.compile(r"(요|다|면|고|지|서|며|니까|는데|던|었|았|겠|시|세요|한|운|인)$")
+_TIME_WORDS = re.compile(r"^(올해|내년|작년|지금|아직|이번|오늘|내일|매일|매달|매월|매주|매년|매번|항상|보통|평소|요즘|원래|대략|약|최대|최소)")
+
+
+def _unknown_terms(kb: KB, said: str) -> list[str]:
+    """문서에 있는 주제어를 바로 앞에서 꾸미는데 등록 문서(현재 판) 어디에도 없는 말.
+    "해외 배송은 7,000원"의 '해외'처럼 문서가 다루지 않는 대상을 말하면, 겹치는 말(배송)의 값과
+    비교해 맞다·틀리다 하면 안 된다. 동사·시간 표현("신청하시면", "올해부터는")은 보지 않는다."""
+    n = len(kb.chunks)
+    if kb.kb_id not in _CORPUS or _CORPUS[kb.kb_id][0] != n:
+        text = " ".join(f"{c.get('heading', '')} {c['text']}" for c in kb.chunks if c.get("status") == "current")
+        _CORPUS[kb.kb_id] = (n, text)
+    corpus = _CORPUS[kb.kb_id][1]
+    toks = re.findall(r"[가-힣A-Za-z]+", _topic(said))
+    out = []
+    for w, nxt in zip(toks, toks[1:]):
+        if len(w) < 2 or _VERBAL.search(w) or _TIME_WORDS.match(w) or w in _STOP_WORDS:
+            continue
+        if term_hits([w], corpus) or not (len(nxt) >= 2 and term_hits([nxt], corpus)):
+            continue
+        out.append(w)
+    return out
+
+
 def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "") -> dict:
     said = korean_numbers(claim)
     q = f"{context} {said}".strip()
@@ -340,8 +380,9 @@ def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "")
     trig = time_trigger(said)
     trig = "future" if trig == "future" else ("past" if _CLAIM_PAST.search(said) else "")
     scope = "past" if trig == "past" else "current"
-    hits = kb.search(q, k=5, scope=scope, kinds=("body", "press", "form"))
-    _, matched = _relevance(q, "", hits, kb.kb_id)
+    q_topic = f"{context} {_topic(said)}".strip()
+    hits = kb.search(q, k=5, scope=scope, kinds=("body", "press", "form"))   # 순위는 숫자까지 넣어 매긴다
+    topic_terms, matched = _relevance(q_topic, "", hits, kb.kb_id)
     res: dict = {"text": claim}
     sq = quantities(said)
     is_safety = bool(SAFETY.search(claim))
@@ -374,6 +415,30 @@ def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "")
             res.update(verdict="supported", reason_code="UNCONFIRMED_HEDGED", evidence=_ev(h, terms, quote=s[:QUOTE_CHARS]),
                        note="미확정 개편안을 미확정이라고 밝혀 안내했습니다.")
             return res
+        if not sq and _CHANGE.search(said):
+            # "내년부터 기준이 올라요"처럼 숫자 없이 앞으로의 변경을 말한 경우
+            # 변경·시점·유보 표현을 빼고 남은 주제어의 절반 넘게가 개편안에 있어야 같은 주제로 본다
+            plain = _HEDGE_WORDS.sub(" ", _CHANGE_WORDS.sub(" ", _topic(said)))
+            core = [t for t in key_terms(plain) if not t.isdigit()]
+            unc = kb.search(f"{context} {plain}", k=3, scope="unconfirmed")
+            unc_text = " ".join(f"{h.get('heading', '')} {h['text']}" for h in unc[:1])
+            src = unc[0] if unc and core and len(term_hits(core, unc_text)) * 2 > len(core) else None
+            hedged = bool(_HEDGE.search(claim))
+            if src and hedged:
+                res.update(verdict="supported", reason_code="UNCONFIRMED_HEDGED", evidence=_ev(src, terms),
+                           note="미확정 개편안을 미확정이라고 밝혀 안내했습니다.")
+            elif src:
+                res.update(verdict="contradicted", reason_code="UNCONFIRMED_AS_FACT", evidence=_ev(src, terms),
+                           reason="아직 확정되지 않은 개편안을 확정된 변경처럼 안내했습니다.",
+                           suggested_fix="현재 기준을 먼저 안내하고, 개편안은 아직 확정되지 않았다고 밝히세요.")
+            elif hedged:
+                res.update(verdict="unverifiable", reason_code="NO_EVIDENCE",
+                           reason="등록 문서에 앞으로의 변경 계획이 없습니다.")
+            else:
+                res.update(verdict="unverifiable", reason_code="UNCONFIRMED_AS_FACT",
+                           reason="등록 문서에 없는 앞으로의 변경을 확정처럼 안내했습니다.",
+                           suggested_fix="문서에 없는 변경 계획입니다. 현재 기준만 안내하고, 바뀌면 다시 안내한다고 말하세요.")
+            return res
 
     if hits and scope == "current" and not trig and not is_safety:
         spec = photo_specs.verify(said, context, hits)
@@ -384,7 +449,7 @@ def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "")
                 res["evidence"] = _ev(source, terms, quote=quote[:QUOTE_CHARS])
             return res
 
-    if not hits or not _enough(terms, matched):
+    if not hits or not _enough(topic_terms, matched):
         res.update(verdict="unverifiable", reason_code="NO_EVIDENCE",
                    reason="등록 문서에서 이 안내의 근거를 찾지 못했습니다.")
         if is_safety:
@@ -409,11 +474,21 @@ def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "")
             if vals & ev_vals:
                 verdicts.append(("supported", kind, best, src, ev_vals))
                 continue
+            # 말한 값이 다른 문장에 있으면 그 문장이 같은 대상을 말하는지 본다.
+            # 겹침은 숫자를 빼고 센다: "4,500원"의 4·500이 아메리카노 줄과 겹쳐도 카페라떼 근거가 아니다.
             alt = _value_in(hits, kind, vals, terms)
-            if alt and len(term_hits(terms, alt[0])) >= 2 and not re.search(r"→|에서\s*\S+\s*(으로|로)", alt[0]):
+            words = [t for t in terms if not t.isdigit()]
+            if (alt and not re.search(r"→|에서\s*\S+\s*(으로|로)", alt[0])
+                    and len(term_hits(words, alt[0])) >= max(2, len(term_hits(words, best)))):
                 verdicts.append(("supported", kind, alt[0], alt[1], vals))
                 continue
             verdicts.append(("contradicted", kind, best, src, ev_vals))
+        unknown = _unknown_terms(kb, said)
+        if unknown and any(v[0] in ("contradicted", "supported") for v in verdicts):
+            res.update(verdict="unverifiable", reason_code="NO_EVIDENCE",
+                       reason=f"등록 문서에 없는 '{', '.join(unknown)}'에 대한 안내라 값을 비교하지 않았습니다.",
+                       evidence=_ev(hits[0], terms))
+            return res
         bad = [v for v in verdicts if v[0] == "contradicted"]
         if bad:
             _, kind, best, src, ev_vals = bad[0]
