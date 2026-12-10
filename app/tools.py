@@ -345,6 +345,34 @@ def _topic(text: str) -> str:
     return " ".join(w for w in text.split() if not re.search(r"\d", w) and w not in ("오전", "오후"))
 
 
+_CORPUS: dict[str, tuple[int, str]] = {}
+_STOP_WORDS = {"저희", "저희는", "제가", "여기", "거기", "그거", "이거", "네", "딱", "총"}
+
+
+_VERBAL = re.compile(r"(요|다|면|고|지|서|며|니까|는데|던|었|았|겠|시|세요|한|운|인)$")
+_TIME_WORDS = re.compile(r"^(올해|내년|작년|지금|아직|이번|오늘|내일|매일|매달|매월|매주|매년|매번|항상|보통|평소|요즘|원래|대략|약|최대|최소)")
+
+
+def _unknown_terms(kb: KB, said: str) -> list[str]:
+    """문서에 있는 주제어를 바로 앞에서 꾸미는데 등록 문서(현재 판) 어디에도 없는 말.
+    "해외 배송은 7,000원"의 '해외'처럼 문서가 다루지 않는 대상을 말하면, 겹치는 말(배송)의 값과
+    비교해 맞다·틀리다 하면 안 된다. 동사·시간 표현("신청하시면", "올해부터는")은 보지 않는다."""
+    n = len(kb.chunks)
+    if kb.kb_id not in _CORPUS or _CORPUS[kb.kb_id][0] != n:
+        text = " ".join(f"{c.get('heading', '')} {c['text']}" for c in kb.chunks if c.get("status") == "current")
+        _CORPUS[kb.kb_id] = (n, text)
+    corpus = _CORPUS[kb.kb_id][1]
+    toks = re.findall(r"[가-힣A-Za-z]+", _topic(said))
+    out = []
+    for w, nxt in zip(toks, toks[1:]):
+        if len(w) < 2 or _VERBAL.search(w) or _TIME_WORDS.match(w) or w in _STOP_WORDS:
+            continue
+        if term_hits([w], corpus) or not (len(nxt) >= 2 and term_hits([nxt], corpus)):
+            continue
+        out.append(w)
+    return out
+
+
 def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "") -> dict:
     said = korean_numbers(claim)
     q = f"{context} {said}".strip()
@@ -451,6 +479,12 @@ def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "")
                 verdicts.append(("supported", kind, alt[0], alt[1], vals))
                 continue
             verdicts.append(("contradicted", kind, best, src, ev_vals))
+        unknown = _unknown_terms(kb, said)
+        if unknown and any(v[0] in ("contradicted", "supported") for v in verdicts):
+            res.update(verdict="unverifiable", reason_code="NO_EVIDENCE",
+                       reason=f"등록 문서에 없는 '{', '.join(unknown)}'에 대한 안내라 값을 비교하지 않았습니다.",
+                       evidence=_ev(hits[0], terms))
+            return res
         bad = [v for v in verdicts if v[0] == "contradicted"]
         if bad:
             _, kind, best, src, ev_vals = bad[0]

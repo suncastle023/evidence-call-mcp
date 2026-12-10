@@ -37,6 +37,16 @@ def check_on_return_docs(utterance: str, context: str = "") -> dict:
     return T.check_utterance(kb_id, utterance, "human", context) | {"_kb_id": kb_id}
 
 
+# 문서가 다루지 않는 대상("해외 배송")을 겹치는 말(배송)의 값과 비교하지 않는지 (가상 데이터)
+SHIPPING_DOC = ("# 배송 안내\n"
+                "제2조(배송비) 결제 금액이 30,000원 미만이면 배송비 3,000원을 받는다. 도서산간 지역은 추가 배송비 3,000원을 받는다.")
+
+
+def check_on_shipping_doc(utterance: str) -> dict:
+    kb_id = T.ingest_docs(SHIPPING_DOC, "가상 배송 안내", "2026판")["kb_id"]
+    return T.check_utterance(kb_id, utterance, "human") | {"_kb_id": kb_id}
+
+
 CASES = [
     # (이름, 함수, 인자, 확인 함수)
     ("A1 근거 카드: 초2 아동수당", T.answer_with_evidence,
@@ -143,6 +153,15 @@ CASES = [
     ("E3 문서에 없는 변경 계획 단정", T.check_utterance,
      dict(kb_id="cafe", utterance="내년부터 영업시간이 바뀝니다.", speaker="human"),
      lambda r: r["overall"] == "warn" and r["claims"][0]["reason_code"] == "UNCONFIRMED_AS_FACT"),
+    ("F1 문서에 없는 대상의 금액 (해외 배송)", check_on_shipping_doc,
+     dict(utterance="해외 배송은 7,000원입니다."),
+     lambda r: r["overall"] == "warn" and r["claims"][0]["reason_code"] == "NO_EVIDENCE"),
+    ("F1b 문서에 있는 대상의 틀린 금액", check_on_shipping_doc,
+     dict(utterance="도서산간 지역은 추가 배송비 5,000원이에요."),
+     lambda r: r["overall"] == "fail" and r["claims"][0]["reason_code"] == "VALUE_MISMATCH"),
+    ("F1c 문서에 없는 부사(매달)는 막지 않음", T.check_utterance,
+     dict(kb_id="welfare", utterance="아동수당은 매달 10만 원이에요.", speaker="human"),
+     lambda r: r["overall"] == "pass"),
     ("B5 전달 메모", T.handoff_memo,
      dict(transcript="[손님] 다음 주 토요일에 15명 단체 예약 돼요?\n[AI] 사장님께 전달해 드릴게요. 연락처 남겨 주시겠어요?\n[손님] 010-1234-5678이요",
           unanswered="단체 예약 가능 여부", store_name="하루카페"),
