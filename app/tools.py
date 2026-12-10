@@ -10,7 +10,7 @@ import hashlib
 import json
 import re
 
-from . import photo_specs, records
+from . import photo_specs, records, thresholds
 from .kb import KB, MAX_INGEST_CHARS, Registry, add_document, expand_query, intent_terms
 from .textutil import (LOOKUP, RESTRICT, SAFETY, age_hints, excerpt, key_terms, korean_numbers, norm, quantities,
                        sentences, show_values, term_hits, time_trigger)
@@ -239,6 +239,14 @@ _CAUTION = re.compile(r"같은\s*(주방|공간|설비|시설)|교차\s*오염|�
 # "성분 정보를 확인해 보고 안내드리겠습니다"처럼 확인 후 알려 주겠다는 말 (단정이 아니다)
 _DEFER = re.compile(r"(확인|알아)\S*\s*(보고|본\s*(뒤|후)|봐서|후에?|하고|해서|드리고)\s*(\S+\s*)?(안내|연락|알려|말씀)"
                     r"|(확인|알아)\S*\s*(해\s*)?(드릴게요|드리겠습니다)")
+# "실제 지급 여부는 매장 확인이 필요해요", "건네드렸는지 알 수 없어요"처럼 모른다·확인이 필요하다는 말 (단정이 아니다)
+_UNKNOWN = re.compile(r"확인이\s*필요|확인(하셔야|해\s*보셔야|이\s*안\s*(돼|되))|알\s*수\s*(없|가\s*없)|문의하셔야|문의해\s*보셔야")
+# 말하다가 스스로 고친 안내: 이 표현 앞의 말은 철회된 것으로 본다
+_RETRACT = re.compile(r"잘못\s*(말씀|안내|알려)|정정(할게요|합니다|드릴게요|해\s*드릴게요|하면|드리면)|다시\s*말씀드리면")
+_RETRACT_META = re.compile(r"^[^\d%]*잘못\s*(말씀|안내|알려)\S*\s*$")
+_PAUSE = re.compile(r"^(아|어|음|앗)?[\s,.]*(잠시만요|잠깐만요|잠깐요|아니)[\s,.!]*$")
+# 고객이 한 말을 되짚는 문장 ("처음엔 칠천 원이라고 하셔서 그 금액으로 안내드렸어요"): 안내가 아니다
+_REPORTED = re.compile(r"(이?라고|다고)\s*(하셔서|하셨|말씀하셔)")
 _ASSERT = re.compile(r"들어(가|있|갑)|함유|포함|있어요|있습니다|없어요|없습니다|않아요|않습니다|안\s*들어")
 
 
@@ -374,7 +382,20 @@ def _unknown_terms(kb: KB, said: str) -> list[str]:
     return out
 
 
-def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "") -> dict:
+def split_retraction(text: str) -> tuple[str, str]:
+    """(철회된 앞부분, 고친 뒤 부분). 고친 표현이 없으면 ("", text)."""
+    parts = [p.strip() for p in _SPLIT.split(text or "") if p and p.strip()]
+    idx = next((i for i, p in enumerate(parts) if _RETRACT.search(p)), None)
+    if idx is None or idx == 0:
+        return "", text
+    before = [p for p in parts[:idx] if not _PAUSE.match(p)]
+    after = parts[idx:] if not _RETRACT_META.match(parts[idx]) else parts[idx + 1:]
+    if not before or not after:
+        return "", text
+    return " ".join(before), " ".join(after)
+
+
+def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "", history: str = "") -> dict:
     said = korean_numbers(claim)
     q = f"{context} {said}".strip()
     terms = key_terms(expand_query(kb.kb_id, q))   # 용어집으로 넓힌 단어로 근거 문장을 고른다
@@ -392,6 +413,20 @@ def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "")
         res.update(verdict="supported", reason_code="OK",
                    reason="확인한 뒤 안내하겠다는 말이라 사실을 단정하지 않았습니다.")
         return res
+    if _UNKNOWN.search(said) and not sq:
+        res.update(verdict="supported", reason_code="OK", deferred=True,
+                   reason="확인이 필요하다·알 수 없다는 말이라 사실을 단정하지 않았습니다.")
+        return res
+
+    # 사용 비율 기준 (상품권 잔액 반환 등): 권종별 비율, 사용률 계산, 경계값
+    if scope == "current" and not is_safety:
+        # 구어 질문("딱 팔천 원이어도요?")은 규칙 문장과 겹치는 낱말이 적어, 규칙 쪽 낱말로 한 번 더 찾는다
+        th_hits = hits + kb.search(f"{said} 권면금액 사용 잔액 반환 이상", k=3, scope="current", kinds=("body", "form"))
+        th = thresholds.verify(said, context, history, th_hits)
+        if th:
+            source, quote = th.pop("source"), th.pop("quote")
+            res.update(th, evidence=_ev(source, terms, quote=quote[:QUOTE_CHARS]))
+            return res
 
     # 표(상품·메뉴 목록)의 속성이 규칙(교환·반품 불가 등)에 걸리는 안내
     rec = records.verify(kb, said, context, full)
@@ -532,21 +567,23 @@ def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "")
     return res
 
 
-def check_utterance(kb_id: str, utterance: str, speaker: str = "human", context: str = "") -> dict:
+def check_utterance(kb_id: str, utterance: str, speaker: str = "human", context: str = "", history: str = "") -> dict:
     kb = REG.get(kb_id)
     if kb is None:
         return _no_kb(kb_id)
     speaker = "ai" if str(speaker).lower() in ("ai", "agent", "bot", "에이전트") else "human"
     claims = []
-    text = utterance or ""
+    retracted, text = split_retraction(utterance or "")
     if "사진" in text + (context or ""):
         text = photo_specs.CORRECTION.sub("\n", text)
     for c in _claims(text):
+        if _REPORTED.search(c) and not RESTRICT.search(c):
+            continue
         informative = (photo_specs.COUNT_CLAIM.fullmatch(c) or photo_specs.SIZE_CLAIM.fullmatch(photo_specs.normalized(c))
                        or quantities(c) or RESTRICT.search(c) or SAFETY.search(c) or len(c) >= 12
                        or records.match(kb, c, context or ""))
         if informative:
-            claims.append(_check_claim(kb, c, context or "", speaker, utterance))
+            claims.append(_check_claim(kb, c, context or "", speaker, text, history or context or ""))
     if not claims:
         return {"overall": "warn", "reason_code": "NO_CLAIMS", "claims": [], "note": "확인할 사실(숫자·조건·가능 여부)이 없는 발화입니다.",
                 "trace_id": _trace(kb, "check", utterance, speaker, context)}
@@ -558,6 +595,9 @@ def check_utterance(kb_id: str, utterance: str, speaker: str = "human", context:
     overall = "fail" if fail else ("warn" if warn else "pass")
     out = {"overall": overall, "speaker": speaker, "claims": claims,
            "trace_id": _trace(kb, "check", utterance, speaker, context)}
+    if retracted:
+        out["retracted"] = retracted
+        out["note"] = "말하는 중에 스스로 고친 앞부분은 판정에서 뺐습니다(retracted). 고친 뒤 안내만 판정했습니다."
     if overall == "fail" and speaker == "ai":
         out["action"] = "이 답변은 내보내지 마세요. 근거 있는 부분만 다시 쓰거나, 근거가 없으면 handoff_memo로 사람에게 넘기세요."
     elif overall == "fail":
@@ -684,15 +724,21 @@ def call_summary_sms(kb_id: str, transcript: str, office: str = "") -> dict:
     if not turns:
         return {"status": "ERROR", "trace_id": trace,
                 "error": "대본을 읽지 못했습니다. 줄마다 '[민원인] …', '[담당자] …'(또는 손님/직원/AI)처럼 화자를 붙여 주세요."}
-    items, excluded, prev_q = [], [], ""
+    items, excluded, prev_q, history = [], [], "", ""
     for t in turns:
         if t["speaker"] == "customer":
             prev_q = t["text"]
+            history += " " + t["text"]
             continue
         said = _clean_said(t["text"])
+        history += " " + t["text"]
         if len(said) < 6 or not _INFO.search(said):
             continue
-        r = check_utterance(kb.kb_id, said, "human", prev_q)
+        retracted, said = split_retraction(said)
+        if retracted:
+            excluded.append({"said": retracted, "reason_code": "SELF_CORRECTED", "document_value": "",
+                             "evidence": "통화 중 담당자가 바로 고친 말"})
+        r = check_utterance(kb.kb_id, said, "human", prev_q, history)
         bad = [c for c in r.get("claims", []) if c["verdict"] == "contradicted" or c["reason_code"] == "UNSAFE_CLAIM"]
         if bad:
             c = bad[0]
@@ -703,20 +749,36 @@ def call_summary_sms(kb_id: str, transcript: str, office: str = "") -> dict:
         sup = [c for c in r.get("claims", []) if c["verdict"] == "supported" and c.get("evidence")]
         rev = [c for c in r.get("claims", []) if c["reason_code"] == "NEEDS_REVIEW" and c.get("evidence")]
         if sup:
+            ratios = [c["usage_ratio"] for c in sup if "usage_ratio" in c]
             items.append({"text": said, "check": "supported", "evidence": _cite(sup[0]["evidence"]),
-                          "version": sup[0]["evidence"]["version"]})
+                          "version": sup[0]["evidence"]["version"], "_ratio": ratios[-1] if ratios else None})
         elif rev:
             items.append({"text": said, "check": "근거 문서 있음(서술형, 담당자 확인)", "evidence": _cite(rev[0]["evidence"]),
                           "version": rev[0]["evidence"]["version"]})
+        elif r.get("claims") and all(c.get("deferred") for c in r["claims"]):
+            items.append({"text": said, "check": "확인 필요 안내(사실 단정 아님)", "evidence": "", "version": "",
+                          "deferred": True})
         else:
             excluded.append({"said": said, "reason_code": "NO_EVIDENCE", "document_value": "", "evidence": ""})
+    # 고객이 금액을 고쳐 말해 사용률이 바뀌면, 앞의 사용률로 한 안내는 뒤의 안내로 대체된 것으로 보고 뺀다
+    last = next((it["_ratio"] for it in reversed(items) if it.get("_ratio") is not None), None)
+    kept = []
+    for it in items:
+        r_ = it.pop("_ratio", None)
+        if last is not None and r_ is not None and abs(r_ - last) > 0.01:
+            excluded.append({"said": it["text"], "reason_code": "SUPERSEDED", "document_value": "",
+                             "evidence": f"고객이 금액을 고쳐 말해 뒤의 안내(사용률 {last:g}%)로 대체됨"})
+            continue
+        kept.append(it)
+    items = kept
     header = f"[{office or '안내'}]"
     if not items:
         return {"status": "OK", "trace_id": trace, "sms_long": "", "sms_short": "", "items": [], "excluded": excluded,
                 "note": "문자로 보낼 근거 있는 안내가 없습니다."}
     lines = [f"{header} 오늘 통화로 안내드린 내용입니다."]
     for n, it in enumerate(items, 1):
-        lines.append(f"{n}. {it['text']}\n   (근거: {it['evidence']}, {it['version']} 기준)")
+        tail = "(확인이 필요한 사항)" if it.get("deferred") else f"(근거: {it['evidence']}, {it['version']} 기준)"
+        lines.append(f"{n}. {it['text']}\n   {tail}")
     lines.append("※ 담당자 확인 후 발송됩니다. 문의는 다시 연락 주세요.")
     short = f"{header} "
     for it in items:
@@ -727,7 +789,8 @@ def call_summary_sms(kb_id: str, transcript: str, office: str = "") -> dict:
         short = cand
     return {"status": "OK", "trace_id": trace, "sms_long": "\n".join(lines), "sms_short": short.strip(),
             "items": items, "excluded": excluded,
-            "how_to_answer": ("sms_long을 그대로 보여 주고, excluded가 있으면 '근거와 다른 안내 N건은 문자에서 뺐다'고 이유와 함께 알린다."
+            "how_to_answer": ("sms_long을 그대로 보여 주고, excluded가 있으면 '근거와 다른 안내 N건은 문자에서 뺐다'고 이유와 함께 알린다"
+                              " (SELF_CORRECTED는 통화 중 바로 고친 말, SUPERSEDED는 고객이 정보를 고쳐 말해 대체된 안내)."
                               " 문자 내용을 새로 지어 넣지 말 것.")}
 
 
