@@ -172,11 +172,20 @@ def key_terms(text: str) -> list[str]:
     words = re.findall(r"[가-힣]{2,}|[a-zA-Z]{2,}|\d+", korean_numbers(text))
     out = []
     for w in words:
-        if w in _STOP:
+        if w in _STOP or word_stem(w) in _STOP:
             continue
         # 조사 떼기 (단순): 끝 1글자가 조사면 뗀 것도 같이 본다
         out.append(w)
     return list(dict.fromkeys(out))
+
+
+# 어미·조사 ("영업합니다" ↔ 문서의 "영업한다"처럼 활용만 다른 말을 같은 단어로 본다)
+_ENDING = re.compile(r"(?:합니다|합니까|했어요|했습니다|해요|한다|하는|하고|하면|됩니다|돼요|되면|된다|이에요|예요|입니다|"
+                     r"이요|에서|까지|부터|으로|은|는|이|가|을|를|에|로|도|만|요)$")
+
+
+def word_stem(w: str) -> str:
+    return _ENDING.sub("", w)
 
 
 def term_hits(terms: list[str], text: str) -> list[str]:
@@ -184,7 +193,9 @@ def term_hits(terms: list[str], text: str) -> list[str]:
     t = norm(text)
     hits = []
     for w in terms:
-        if w in t or (len(w) >= 3 and w[:-1] in t) or (len(w) >= 4 and w[:2] in t and w[2:4] in t):
+        stem = word_stem(w)
+        if (w in t or (len(w) >= 3 and w[:-1] in t) or (len(w) >= 4 and w[:2] in t and w[2:4] in t)
+                or (len(stem) >= 2 and stem != w and stem in t)):
             hits.append(w)
     return hits
 
