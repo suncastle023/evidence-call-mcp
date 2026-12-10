@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 
+from . import records
 from .kb import KB, MAX_INGEST_CHARS, Registry, add_document, expand_query
 from .textutil import (LOOKUP, RESTRICT, SAFETY, age_hints, excerpt, key_terms, korean_numbers, norm, quantities,
                        sentences, show_values, term_hits, time_trigger)
@@ -288,6 +289,13 @@ def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "")
                    reason="확인한 뒤 안내하겠다는 말이라 사실을 단정하지 않았습니다.")
         return res
 
+    # 표(상품·메뉴 목록)의 속성이 규칙(교환·반품 불가 등)에 걸리는 안내
+    rec = records.verify(kb, said, context, full)
+    if rec:
+        source, quote = rec.pop("source"), rec.pop("quote")
+        res.update(rec, evidence=_ev(source, terms, quote=quote[:QUOTE_CHARS]))
+        return res
+
     if trig == "future":
         unc = kb.search(q, k=3, scope="unconfirmed")
         hit = None
@@ -379,7 +387,8 @@ def check_utterance(kb_id: str, utterance: str, speaker: str = "human", context:
     speaker = "ai" if str(speaker).lower() in ("ai", "agent", "bot", "에이전트") else "human"
     claims = []
     for c in _claims(utterance or ""):
-        informative = quantities(c) or RESTRICT.search(c) or SAFETY.search(c) or len(c) >= 12
+        informative = (quantities(c) or RESTRICT.search(c) or SAFETY.search(c) or len(c) >= 12
+                       or records.match(kb, c, context or ""))
         if informative:
             claims.append(_check_claim(kb, c, context or "", speaker, utterance))
     if not claims:

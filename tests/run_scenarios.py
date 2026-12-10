@@ -22,6 +22,21 @@ def check_on_shop_doc(utterance: str, context: str = "") -> dict:
     return T.check_utterance(kb_id, utterance, "ai", context) | {"_kb_id": kb_id}
 
 
+# 표(레코드) ↔ 규칙: 상품 목록의 "구분" 값이 정책 조항의 제한 항목에 걸리는지 (가상 데이터)
+RETURN_POLICY = ("# 교환·반품 정책\n"
+                 "제5조(교환·반품 불가) 다음 각 호에 해당하면 교환·반품할 수 없다. 1. 사용한 흔적이 있는 상품 "
+                 "2. 포장을 뜯은 식품. 다만 상품에 이상이 있으면 예외로 한다. 3. 주문 제작 상품")
+RETURN_ITEMS = ("상품: 이름 각인 펜 | 가격 12,000원 | 구분 주문 제작\n"
+                "상품: 수제 잼 | 가격 8,000원 | 구분 식품\n"
+                "상품: 캔버스 가방 | 가격 25,000원 | 구분 일반")
+
+
+def check_on_return_docs(utterance: str, context: str = "") -> dict:
+    kb_id = T.ingest_docs(RETURN_POLICY, "가상 반품 정책", "2026판")["kb_id"]
+    T.ingest_docs(RETURN_ITEMS, "가상 반품 상품 목록", "2026판", kb_id=kb_id)
+    return T.check_utterance(kb_id, utterance, "human", context) | {"_kb_id": kb_id}
+
+
 CASES = [
     # (이름, 함수, 인자, 확인 함수)
     ("A1 근거 카드: 초2 아동수당", T.answer_with_evidence,
@@ -97,6 +112,22 @@ CASES = [
     ("C1b 쉼표 금액 문서: 틀린 가격", check_on_shop_doc,
      dict(utterance="에코 텀블러는 25,000원입니다."),
      lambda r: r["overall"] == "fail" and "19,800원" in r["claims"][0]["evidence"]["quote"]),
+    ("D1 주문 제작 상품을 반품 가능하다고 (짧은 답)", check_on_return_docs,
+     dict(utterance="네, 반품 가능해요.", context="이름 각인 펜 반품돼요?"),
+     lambda r: r["overall"] == "fail" and r["claims"][0]["reason_code"] == "VALUE_MISMATCH"
+     and "주문 제작" in r["claims"][0]["evidence"]["quote"]),
+    ("D1b 주문 제작이라 반품 불가 (맞음)", check_on_return_docs,
+     dict(utterance="이름 각인 펜은 주문 제작이라 반품이 어렵습니다."),
+     lambda r: r["overall"] == "pass"),
+    ("D2 식품을 조건 없이 반품 가능 (예외 조건 누락)", check_on_return_docs,
+     dict(utterance="수제 잼은 반품 가능합니다."),
+     lambda r: r["overall"] == "warn" and r["claims"][0]["reason_code"] == "MISSING_CONDITION"),
+    ("D2b 식품 반품 조건 함께 안내 (맞음)", check_on_return_docs,
+     dict(utterance="포장을 뜯지 않았으면 가능하고, 뜯었으면 상품 이상이 있을 때만 됩니다.", context="수제 잼 반품돼요?"),
+     lambda r: r["overall"] == "pass"),
+    ("D3 제한 없는 상품은 규칙을 걸지 않음", check_on_return_docs,
+     dict(utterance="캔버스 가방은 반품 가능해요."),
+     lambda r: all(c["reason_code"] not in ("VALUE_MISMATCH", "MISSING_CONDITION") for c in r["claims"])),
     ("B5 전달 메모", T.handoff_memo,
      dict(transcript="[손님] 다음 주 토요일에 15명 단체 예약 돼요?\n[AI] 사장님께 전달해 드릴게요. 연락처 남겨 주시겠어요?\n[손님] 010-1234-5678이요",
           unanswered="단체 예약 가능 여부", store_name="하루카페"),
