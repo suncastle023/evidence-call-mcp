@@ -47,6 +47,35 @@ def check_on_shipping_doc(utterance: str) -> dict:
     return T.check_utterance(kb_id, utterance, "human") | {"_kb_id": kb_id}
 
 
+# 사용 비율 기준 (가상 상품권 약관): 한 문장에 권종 구간 두 개가 함께 있는 형태
+GIFT_DOC = ("# 가상 상품권 이용약관\n"
+            "제8조(잔액 반환) 1만원권 이하 상품권은 권면금액의 80% 이상, 1만원권 초과 상품권은 권면금액의 60% 이상을 "
+            "사용한 경우 고객은 잔액의 현금 반환을 요청할 수 있다.")
+GIFT_CALL = """[상담원] 안녕하세요, 고객님. 무엇을 도와드릴까요?
+[고객] 만 원짜리 상품권 한 장이요. 빵이 칠천 원이었어요. 그러면 삼천 원 남잖아요. 그건 현금으로 받는 거 맞죠?
+[상담원] 네, 60% 이상 쓰셨으니까 받으실 수 있어요. 아, 잠시만요. 제가 만 원권 기준을 잘못 말씀드렸어요. 만 원권은 80% 이상 쓰셔야 해요. 칠천 원 쓰신 거면 70%라서 남은 삼천 원을 현금으로 받는 기준에는 못 미쳐요.
+[고객] 딱 팔천 원이어도요? 팔천백 원 이렇게 넘어야 되는 건 아니고요?
+[상담원] 네. 딱 팔천 원이어도 기준에 들어가요.
+[고객] 영수증 찾았어요. 쿠키 천 원까지 합계 팔천 원이에요.
+[상담원] 처음엔 칠천 원이라고 하셔서 그 금액으로 안내드렸어요. 지금 읽어주신 합계 팔천 원 기준이면 만 원권의 80%를 쓰신 거예요. 남은 이천 원은 현금으로 돌려달라고 하실 수 있어요.
+[고객] 그 이천 원은 저한테 이미 줬다는 얘기죠?
+[상담원] 계산대를 열었다는 것만으로는 실제로 건네드렸는지 알 수 없어요. 그 부분은 결제하신 매장에 확인이 필요해요."""
+
+
+def gift_kb() -> str:
+    return T.ingest_docs(GIFT_DOC, "가상 상품권 이용약관", "2026")["kb_id"]
+
+
+def check_on_gift_doc(utterance: str, context: str = "") -> dict:
+    kb_id = gift_kb()
+    return T.check_utterance(kb_id, utterance, "human", context) | {"_kb_id": kb_id}
+
+
+def sms_on_gift_doc(transcript: str) -> dict:
+    kb_id = gift_kb()
+    return T.call_summary_sms(kb_id, transcript) | {"_kb_id": kb_id}
+
+
 CASES = [
     # (이름, 함수, 인자, 확인 함수)
     ("A1 근거 카드: 초2 아동수당", T.answer_with_evidence,
@@ -189,6 +218,30 @@ CASES = [
     ("H2b 본문 속 '직원'은 화자로 보지 않음", T.handoff_memo,
      dict(transcript="[손님] 직원이 친절하네요. 직원 분들 몇 명이에요?"),
      lambda r: len(r["questions"]) == 1),
+    ("I1 1만 원권에 60% 기준을 말함", check_on_gift_doc,
+     dict(utterance="네, 60% 이상 쓰셨으니까 받으실 수 있어요.", context="만 원짜리 상품권으로 칠천 원 썼어요. 삼천 원 현금으로 받는 거 맞죠?"),
+     lambda r: r["overall"] == "fail" and r["claims"][0]["document_value"] == "80% 이상"),
+    ("I2 경계값: 딱 80%면 반환 대상", check_on_gift_doc,
+     dict(utterance="네. 딱 팔천 원이어도 기준에 들어가요.", context="만 원권인데 딱 팔천 원이어도요? 팔천백 원 넘어야 되는 건 아니고요?"),
+     lambda r: r["overall"] == "pass"),
+    ("I3 5만 원권 60% 사용은 반환 대상", check_on_gift_doc,
+     dict(utterance="삼만 원 쓰셨으면 남은 이만 원은 현금으로 돌려받으실 수 있어요.", context="오만 원권으로 삼만 원 결제했어요"),
+     lambda r: r["overall"] == "pass"),
+    ("I4 5만 원권 50% 사용을 반환 가능하다고 함", check_on_gift_doc,
+     dict(utterance="이만오천 원 쓰셨으면 잔액 받으실 수 있어요.", context="오만 원권으로 이만오천 원 결제했어요"),
+     lambda r: r["overall"] == "fail" and r["claims"][0]["reason_code"] == "CONDITION_MISMATCH"),
+    ("I5 잔액 계산이 틀림", check_on_gift_doc,
+     dict(utterance="팔천 원 쓰셨으니 남은 삼천 원 돌려받으실 수 있어요.", context="만 원권으로 팔천 원 결제했어요"),
+     lambda r: r["overall"] == "fail" and r["claims"][0]["reason_code"] == "VALUE_MISMATCH"),
+    ("I6 말하다 고친 앞부분은 판정에서 뺌", check_on_gift_doc,
+     dict(utterance="네, 60% 이상 쓰셨으니까 받으실 수 있어요. 아, 잠시만요. 제가 기준을 잘못 말씀드렸어요. 만 원권은 80% 이상 쓰셔야 해요.",
+          context="만 원짜리 상품권으로 칠천 원 썼어요."),
+     lambda r: r["overall"] == "pass" and "60%" in r["retracted"]),
+    ("I7 통화 문자: 고친 말·대체된 안내를 빼고 확인 필요는 남김", sms_on_gift_doc,
+     dict(transcript=GIFT_CALL),
+     lambda r: {e["reason_code"] for e in r["excluded"]} == {"SELF_CORRECTED", "SUPERSEDED"}
+     and "이천 원" in r["sms_long"] and "60%" not in r["sms_long"] and "70%" not in r["sms_long"]
+     and "매장에 확인" in r["sms_long"]),
     ("B5 전달 메모", T.handoff_memo,
      dict(transcript="[손님] 다음 주 토요일에 15명 단체 예약 돼요?\n[AI] 사장님께 전달해 드릴게요. 연락처 남겨 주시겠어요?\n[손님] 010-1234-5678이요",
           unanswered="단체 예약 가능 여부", store_name="하루카페"),

@@ -84,7 +84,9 @@ def check_utterance(
     """안내 문장을 문서와 대조해 판정한다. 금액·나이·기간·시각·날짜는 규칙으로 비교하고, 서술형은 근거만 붙여 warn으로 둔다.
     결과: overall(pass/warn/fail)과 문장별 verdict(supported/contradicted/unverifiable),
     reason_code(CONDITION_MISMATCH, VALUE_MISMATCH, MISSING_CONDITION, OUTDATED_VERSION, UNCONFIRMED_AS_FACT, NO_EVIDENCE, UNSAFE_CLAIM, NEEDS_REVIEW),
-    근거 quote와 정정 힌트. speaker='ai'면 근거 없는 문장도 fail(내보내지 말 것)."""
+    근거 quote와 정정 힌트. speaker='ai'면 근거 없는 문장도 fail(내보내지 말 것).
+    상품권 잔액 반환처럼 '권면금액의 N% 이상 사용' 규칙은 권종별 기준, 사용률 계산, 경계값까지 본다.
+    말하는 중에 스스로 고친 앞부분('잘못 말씀드렸어요' 앞)은 retracted로 빼고 고친 뒤 안내만 판정한다."""
     return T.check_utterance(kb_id, utterance, speaker, context)
 
 
@@ -107,7 +109,8 @@ def call_summary_sms(
     office: Annotated[str, Field(description="문자 머리말에 넣을 기관·가게 이름(선택)")] = "",
 ) -> dict:
     """통화가 끝난 뒤, 담당자(또는 AI)가 실제로 한 안내 중 문서 근거를 통과한 것만 모아 근거가 달린 안내 문자 초안을 만든다.
-    문서와 다른 안내는 excluded로 빼고 이유를 알려 준다. 문자는 사람이 확인한 뒤 보낸다."""
+    문서와 다른 안내는 excluded로 빼고 이유를 알려 준다(SELF_CORRECTED: 통화 중 바로 고친 말,
+    SUPERSEDED: 고객이 금액 등을 고쳐 말해 뒤의 안내로 대체됨). 문자는 사람이 확인한 뒤 보낸다."""
     return T.call_summary_sms(kb_id, transcript, office)
 
 

@@ -48,8 +48,44 @@ _AM = re.compile(r"(오전|아침|새벽)\s*(\d{1,2})\s*시")
 _COLON_TIME = re.compile(r"(?<!\d)(\d{1,2}):(\d{2})(?!\d)")
 
 
+_SINO = {"일": 1, "이": 2, "삼": 3, "사": 4, "오": 5, "육": 6, "칠": 7, "팔": 8, "구": 9}
+_SINO_UNIT = {"십": 10, "백": 100, "천": 1000}
+# 구어 금액·비율 ("칠천 원", "만 원짜리", "팔천백 원", "팔십 프로"). 뒤가 '원래·원칙'처럼 다른 낱말이면 금액이 아니다.
+_KMONEY = re.compile(r"(?<![가-힣\d.,])([일이삼사오육칠팔구십백천만]+)\s*(원|프로|퍼센트)(?!래|인|칙|하|장|본|리|활|만|하)")
+
+
+def _sino(word: str) -> int | None:
+    total, part, digit = 0, 0, None
+    for ch in word:
+        if ch in _SINO:
+            if digit is not None:
+                return None
+            digit = _SINO[ch]
+        elif ch in _SINO_UNIT:
+            part += (digit or 1) * _SINO_UNIT[ch]
+            digit = None
+        elif ch == "만":
+            total += (part + (digit or 0) or 1) * 10000
+            part, digit = 0, None
+    return total + part + (digit or 0)
+
+
+def _money_word(m: re.Match) -> str:
+    word, unit = m.group(1), m.group(2)
+    # "이 원", "오 프로"처럼 한 글자 숫자는 조사·감탄사와 헷갈려 바꾸지 않는다 (만·천·백·십은 바꿈)
+    if len(word) == 1 and word not in "만천백십":
+        return m.group(0)
+    v = _sino(word)
+    if v is None:
+        return m.group(0)
+    return f"{v}원" if unit == "원" else f"{v}%"
+
+
 def korean_numbers(text: str) -> str:
-    """한글 숫자·시각 표현을 아라비아 숫자로 ("여덟 살" → "8세", "오후 9시" → "21시", "21:00" → "21시")."""
+    """한글 숫자·시각 표현을 아라비아 숫자로 ("여덟 살" → "8세", "오후 9시" → "21시", "21:00" → "21시",
+    "칠천 원" → "7000원", "팔십 프로" → "80%")."""
+    text = _KMONEY.sub(_money_word, text)
+    text = re.sub(r"(\d+(?:\.\d+)?)\s*(프로|퍼센트)", r"\1%", text)
     text = _KPAT.sub(lambda m: f"{_KNUM[m.group(1)]}{_KUNIT[m.group(2)]}", text)
     text = _KHOUR.sub(lambda m: f"{_HOUR_WORD[m.group(1)]}시", text)
     text = re.sub(r"(\d+)\s*살", r"\1세", text)
