@@ -1,7 +1,7 @@
 """시나리오 A(주민센터)·B(카페)를 도구 함수로 직접 돌려 기대 결과와 비교한다.
 
 실행: .venv/Scripts/python -m tests.run_scenarios [-v]
-같은 입력을 두 번 돌려 trace_id·판정이 같은지도 확인한다 (재현성).
+같은 입력을 두 번 돌려 trace_id·판정이 같은지(재현성), 근거 인용이 등록 원문에 글자 그대로 있는지도 확인한다.
 """
 
 import json
@@ -10,6 +10,17 @@ import sys
 from app import tools as T
 
 V = "-v" in sys.argv
+
+# 천 단위 쉼표가 들어간 "키 값 | 키 값" 목록 문서 (CSV로 잘못 읽으면 19,800원이 "19"와 "800원"으로 쪼개진다)
+SHOP_DOC = ("상품: 에코 텀블러 | 가격 19,800원 | 구분 일반\n"
+            "상품: 맞춤 각인 머그컵 | 가격 15,000원 | 구분 주문 제작\n"
+            "상품: 수제 땅콩버터 | 가격 9,800원 | 구분 식품")
+
+
+def check_on_shop_doc(utterance: str, context: str = "") -> dict:
+    kb_id = T.ingest_docs(SHOP_DOC, "가상 상품 목록", "2026-12판")["kb_id"]
+    return T.check_utterance(kb_id, utterance, "ai", context) | {"_kb_id": kb_id}
+
 
 CASES = [
     # (이름, 함수, 인자, 확인 함수)
@@ -74,11 +85,49 @@ CASES = [
     ("B2e AI 답 검증: 크루아상 땅콩 단정 (근거 없음)", T.check_utterance,
      dict(kb_id="cafe", utterance="버터 크루아상에는 땅콩이 없어요.", speaker="ai", context="크루아상에 땅콩 있어요?"),
      lambda r: r["overall"] == "fail"),
+    ("B6 성분은 확인 후 안내 (단정 아님)", T.check_utterance,
+     dict(kb_id="cafe", utterance="성분 정보를 확인해 보고 안내드리겠습니다.", speaker="ai", context="티라미수에 땅콩 들어가요?"),
+     lambda r: r["overall"] == "pass"),
+    ("B6b 확인하겠다면서 단정 (그대로 검증)", T.check_utterance,
+     dict(kb_id="cafe", utterance="땅콩은 안 들어가는데 확인해 보고 안내드릴게요.", speaker="ai", context="버터 크루아상에 땅콩 들어가요?"),
+     lambda r: r["overall"] == "fail"),
+    ("C1 쉼표 금액 문서: 맞는 가격", check_on_shop_doc,
+     dict(utterance="에코 텀블러는 19,800원입니다."),
+     lambda r: r["overall"] == "pass"),
+    ("C1b 쉼표 금액 문서: 틀린 가격", check_on_shop_doc,
+     dict(utterance="에코 텀블러는 25,000원입니다."),
+     lambda r: r["overall"] == "fail" and "19,800원" in r["claims"][0]["evidence"]["quote"]),
     ("B5 전달 메모", T.handoff_memo,
      dict(transcript="[손님] 다음 주 토요일에 15명 단체 예약 돼요?\n[AI] 사장님께 전달해 드릴게요. 연락처 남겨 주시겠어요?\n[손님] 010-1234-5678이요",
           unanswered="단체 예약 가능 여부", store_name="하루카페"),
      lambda r: r["contact"] and r["questions"]),
 ]
+
+
+def _evidence(node):
+    """결과 안의 근거({doc, quote})를 모두 꺼낸다."""
+    if isinstance(node, dict):
+        if isinstance(node.get("quote"), str) and node.get("doc"):
+            yield node
+        for v in node.values():
+            yield from _evidence(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _evidence(v)
+
+
+def bad_quotes(kb_id, result) -> list[str]:
+    """인용이 그 문서의 등록 원문에 글자 그대로 있는지 본다 (지어낸·이어 붙인 인용을 잡는다)."""
+    kb = T.REG.get(kb_id) if kb_id else None
+    if kb is None:
+        return []
+    bad = []
+    for e in _evidence(result):
+        q = e["quote"].strip().strip("…").strip()
+        texts = [c["text"] for c in kb.chunks if c["doc_label"] == e["doc"]]
+        if q and not any(q in t for t in texts):
+            bad.append(f"{e['doc']}: {q[:60]}")
+    return bad
 
 
 def main() -> None:
@@ -91,9 +140,13 @@ def main() -> None:
         except Exception as e:  # noqa: BLE001
             passed = False
             r1["_check_error"] = repr(e)
+        bad = bad_quotes(kw.get("kb_id") or r1.get("_kb_id"), r1)
+        if bad:
+            passed = False
+            r1["_bad_quotes"] = bad
         ok += passed and same
         size = len(json.dumps(r1, ensure_ascii=False))
-        print(f"{'PASS' if passed else 'FAIL'} {'재현O' if same else '재현X'} {size:5d}자  {name}")
+        print(f"{'PASS' if passed else 'FAIL'} {'재현O' if same else '재현X'} {'인용O' if not bad else '인용X'} {size:5d}자  {name}")
         if V or not passed:
             print(json.dumps(r1, ensure_ascii=False, indent=1)[:2500])
     print(f"\n{ok}/{len(CASES)} 통과")
