@@ -27,12 +27,18 @@ _SAID_RULE_AMT = re.compile(r"(\d+)\s*원\s*중에?\s*(\d+)\s*원\s*(이상|넘)
 _SAID_USED = re.compile(r"(\d+(?:\.\d+)?)\s*%\s*(?:를|을)?\s*(?:쓰|사용|라서|이라서|예요|이에요|입니다|니까|면)")
 _NEG = re.compile(r"못\s*미|안\s*(돼|되|됩)|어려|불가|못\s*(받|돌려)|해당\s*(안|하지\s*않)|기준에\s*(안|못)")
 _POS = re.compile(r"(받으실|받을|돌려\s*(받|달라|드릴)\S*|반환\S*\s*(요청|받)\S*|요청하실)\s*(하실\s*)?수\s*있|기준에\s*들어|해당(돼|됩|되)|가능(해|합)")
+# 약관식 예외 구간: "60%(10000원 권 이하 상품권은 80%) 이상" → 1만 원권 이하 80%, 그 밖 60%
+_PAREN = re.compile(r"(\d+(?:\.\d+)?)\s*%\s*\(\s*(\d+)\s*원\s*권?\s*(이하|미만|초과|이상)[^()]*?(\d+(?:\.\d+)?)\s*%\s*\)\s*(이상|초과)")
+_OPPOSITE = {"이하": "초과", "미만": "이상", "초과": "이하", "이상": "미만"}
 _EPS = 1e-6
 
 
 def _norm(text: str) -> str:
-    """구어·약관 금액을 원 단위 숫자로: "칠천 원" → "7000원", "1만원권" → "10000원권", "4,500원" → "4500원"."""
+    """구어·약관 금액을 원 단위 숫자로: "칠천 원" → "7000원", "1만원권" → "10000원권", "4,500원" → "4500원",
+    약관식 비율도 %로: "100분의 80" → "80%"."""
     t = korean_numbers(text).replace(",", "")
+    t = re.sub(r"(\d+)\s*분의\s*(\d+(?:\.\d+)?)",
+               lambda m: f"{float(m.group(2)) / float(m.group(1)) * 100:g}%" if float(m.group(1)) else m.group(0), t)
     t = re.sub(r"(\d+(?:\.\d+)?)\s*만\s*원", lambda m: f"{float(m.group(1)) * 10000:.0f}원", t)
     return re.sub(r"(\d+(?:\.\d+)?)\s*천\s*원", lambda m: f"{float(m.group(1)) * 1000:.0f}원", t)
 
@@ -42,7 +48,14 @@ def _rules(hits: list[dict]) -> list[dict]:
     for h in hits:
         for s in sentences(h["text"]):
             t = _norm(s)
-            if not _PCT_RULE.search(t) or not _RULE_TOPIC.search(t):
+            if not _RULE_TOPIC.search(t):
+                continue
+            if m := _PAREN.search(t):
+                base_pct, lim, op, pct, pct_op = m.groups()
+                out.append(dict(limit=float(lim), op=op, pct=float(pct), pct_op=pct_op, sentence=s, src=h))
+                out.append(dict(limit=float(lim), op=_OPPOSITE[op], pct=float(base_pct), pct_op=pct_op, sentence=s, src=h))
+                continue
+            if not _PCT_RULE.search(t):
                 continue
             tiers = list(_TIER.finditer(t))
             pcts = list(_PCT_RULE.finditer(t))

@@ -62,17 +62,24 @@ GIFT_CALL = """[상담원] 안녕하세요, 고객님. 무엇을 도와드릴까
 [상담원] 계산대를 열었다는 것만으로는 실제로 건네드렸는지 알 수 없어요. 그 부분은 결제하신 매장에 확인이 필요해요."""
 
 
-def gift_kb() -> str:
-    return T.ingest_docs(GIFT_DOC, "가상 상품권 이용약관", "2026")["kb_id"]
+# 약관식 표현: "100분의 60(1만원 권 이하 상품권은 100분의 80) 이상" (괄호 속 예외 구간, 분수 비율)
+LEGAL_GIFT_DOC = ("제8조 (상품권의 잔액 반환)\n\n* 상품권은 현금으로 반환하지 않는다.\n"
+                  "* 상품권면 금액(상품권을 여러 장 동시에 사용하는 경우에는 총 금액)의 100분의 60(1만원 권 이하 상품권은 "
+                  "100분의 80) 이상에 해당하는 물품 등을 제공받고 고객이 잔액의 반환을 요구하는 경우 발행자 또는 가맹점은 "
+                  "잔액을 현금으로 반환한다.")
 
 
-def check_on_gift_doc(utterance: str, context: str = "") -> dict:
-    kb_id = gift_kb()
+def gift_kb(doc: str = GIFT_DOC) -> str:
+    return T.ingest_docs(doc, "가상 상품권 이용약관", "2026")["kb_id"]
+
+
+def check_on_gift_doc(utterance: str, context: str = "", doc: str = GIFT_DOC) -> dict:
+    kb_id = gift_kb(doc)
     return T.check_utterance(kb_id, utterance, "human", context) | {"_kb_id": kb_id}
 
 
-def sms_on_gift_doc(transcript: str) -> dict:
-    kb_id = gift_kb()
+def sms_on_gift_doc(transcript: str, doc: str = GIFT_DOC) -> dict:
+    kb_id = gift_kb(doc)
     return T.call_summary_sms(kb_id, transcript) | {"_kb_id": kb_id}
 
 
@@ -242,6 +249,17 @@ CASES = [
      lambda r: {e["reason_code"] for e in r["excluded"]} == {"SELF_CORRECTED", "SUPERSEDED"}
      and "이천 원" in r["sms_long"] and "60%" not in r["sms_long"] and "70%" not in r["sms_long"]
      and "매장에 확인" in r["sms_long"]),
+    ("I8 약관식 문구: 1만 원권에 60% 기준을 말함", check_on_gift_doc,
+     dict(utterance="네, 60% 이상 쓰셨으니까 받으실 수 있어요.", context="만 원짜리 상품권으로 칠천 원 썼어요.", doc=LEGAL_GIFT_DOC),
+     lambda r: r["overall"] == "fail" and r["claims"][0]["document_value"] == "80% 이상"),
+    ("I9 약관식 문구: 5만 원권 60% 사용은 반환 대상", check_on_gift_doc,
+     dict(utterance="삼만 원 쓰셨으면 남은 이만 원은 현금으로 돌려받으실 수 있어요.", context="오만 원권으로 삼만 원 결제했어요",
+          doc=LEGAL_GIFT_DOC),
+     lambda r: r["overall"] == "pass"),
+    ("I10 약관식 문구: 통화 문자", sms_on_gift_doc,
+     dict(transcript=GIFT_CALL, doc=LEGAL_GIFT_DOC),
+     lambda r: {e["reason_code"] for e in r["excluded"]} == {"SELF_CORRECTED", "SUPERSEDED"}
+     and "이천 원" in r["sms_long"] and "60%" not in r["sms_long"] and "매장에 확인" in r["sms_long"]),
     ("B5 전달 메모", T.handoff_memo,
      dict(transcript="[손님] 다음 주 토요일에 15명 단체 예약 돼요?\n[AI] 사장님께 전달해 드릴게요. 연락처 남겨 주시겠어요?\n[손님] 010-1234-5678이요",
           unanswered="단체 예약 가능 여부", store_name="하루카페"),
