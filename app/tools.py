@@ -474,8 +474,12 @@ def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "")
             if vals & ev_vals:
                 verdicts.append(("supported", kind, best, src, ev_vals))
                 continue
+            # 말한 값이 다른 문장에 있으면 그 문장이 같은 대상을 말하는지 본다.
+            # 겹침은 숫자를 빼고 센다: "4,500원"의 4·500이 아메리카노 줄과 겹쳐도 카페라떼 근거가 아니다.
             alt = _value_in(hits, kind, vals, terms)
-            if alt and len(term_hits(terms, alt[0])) >= 2 and not re.search(r"→|에서\s*\S+\s*(으로|로)", alt[0]):
+            words = [t for t in terms if not t.isdigit()]
+            if (alt and not re.search(r"→|에서\s*\S+\s*(으로|로)", alt[0])
+                    and len(term_hits(words, alt[0])) >= max(2, len(term_hits(words, best)))):
                 verdicts.append(("supported", kind, alt[0], alt[1], vals))
                 continue
             verdicts.append(("contradicted", kind, best, src, ev_vals))

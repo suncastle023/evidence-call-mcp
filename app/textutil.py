@@ -78,11 +78,24 @@ def _numbers(text: str):
     return [(n, u) for n, u in NUM.findall(t)]
 
 
+# "10∼13만원", "1~2일"처럼 앞 숫자에 단위가 없는 범위: 앞 숫자에도 뒤의 단위를 붙인다
+_RANGE = re.compile(r"(?<![\d:])(\d[\d,]*(?:\.\d+)?)(\s*만)?\s*([~∼～])\s*(\d[\d,]*(?:\.\d+)?)(\s*만)?\s*"
+                    r"(원|일|개월|년|주|세|살|시간|분|%)")
+
+
+def _spell_ranges(text: str) -> str:
+    def rep(m):
+        a, am, sep, b, bm, unit = m.groups()
+        man = (am or bm or "").strip()
+        return f"{a}{man}{unit} {sep} {b}{(bm or '').strip()}{unit}"
+    return _RANGE.sub(rep, text)
+
+
 def quantities(text: str) -> dict[str, set[float]]:
     """숫자를 종류별로 같은 단위로 맞춘다: 기간은 일, 금액은 원, 나이는 세, 시각은 시.
     "한 달"과 "30일", "3개월"과 "90일"을 같은 저울에 올려 비교하기 위해서."""
     out: dict[str, set[float]] = {}
-    for n, u in _numbers(text):
+    for n, u in _numbers(_spell_ranges(text)):
         u, v = u.replace(" ", ""), float(n)
         if u in _DAYS:
             out.setdefault("기간", set()).add(v * _DAYS[u])
