@@ -83,7 +83,7 @@ def check_utterance(
 ) -> dict:
     """안내 문장을 문서와 대조해 판정한다. 금액·나이·기간·시각·날짜는 규칙으로 비교하고, 서술형은 근거만 붙여 warn으로 둔다.
     결과: overall(pass/warn/fail)과 문장별 verdict(supported/contradicted/unverifiable),
-    reason_code(VALUE_MISMATCH, OUTDATED_VERSION, UNCONFIRMED_AS_FACT, NO_EVIDENCE, UNSAFE_CLAIM, NEEDS_REVIEW),
+    reason_code(CONDITION_MISMATCH, VALUE_MISMATCH, OUTDATED_VERSION, UNCONFIRMED_AS_FACT, NO_EVIDENCE, UNSAFE_CLAIM, NEEDS_REVIEW),
     근거 quote와 정정 힌트. speaker='ai'면 근거 없는 문장도 fail(내보내지 말 것)."""
     return T.check_utterance(kb_id, utterance, speaker, context)
 
