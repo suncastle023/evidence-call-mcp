@@ -180,9 +180,13 @@ _STOP = {"합니다", "있습니다", "됩니다", "입니다", "경우", "해�
          "얼마", "언제", "어디", "무엇", "뭐예요", "받을", "수", "있어", "있는", "되는", "하는", "나와요", "알려"}
 
 
+_ASK_DURATION = re.compile(r"몇\s*시간")
+
+
 def key_terms(text: str) -> list[str]:
     """질문에서 근거 매칭에 쓸 핵심 단어 (2글자 이상, 흔한 말 제외)."""
-    words = re.findall(r"[가-힣]{2,}|[a-zA-Z]{2,}|\d+", korean_numbers(text))
+    # "몇 시간"은 "얼마"처럼 묻는 말이라 핵심 단어로 쓰지 않는다 (문서의 "1시간"·"영업시간"에 걸리지 않게)
+    words = re.findall(r"[가-힣]{2,}|[a-zA-Z]{2,}|\d+", _ASK_DURATION.sub(" ", korean_numbers(text)))
     out = []
     for w in words:
         if w in _STOP or word_stem(w) in _STOP:
@@ -201,12 +205,22 @@ def word_stem(w: str) -> str:
     return _ENDING.sub("", w)
 
 
+# 여러 복합어의 꼬리로 붙는 말. 문서에서 다른 말 뒤에 붙어 있으면("영업시간") 맞은 것으로 보지 않는다.
+# "환불은 몇 시간 걸려요?"의 "시간"이 "영업시간"에 걸려 영업시간 근거가 나가던 문제.
+_BOUND_WORDS = {"시간"}
+
+
 def term_hits(terms: list[str], text: str) -> list[str]:
     """terms 중 text에 (앞 2글자 이상이) 들어 있는 것."""
     t = norm(text)
     hits = []
     for w in terms:
         stem = word_stem(w)
+        bound = stem if stem in _BOUND_WORDS else (w[:-1] if w[:-1] in _BOUND_WORDS else None)
+        if bound or w in _BOUND_WORDS:
+            if re.search(r"(?<![가-힣])" + (bound or w), text):
+                hits.append(w)
+            continue
         if (w in t or (len(w) >= 3 and w[:-1] in t) or (len(w) >= 4 and w[:2] in t and w[2:4] in t)
                 or (len(stem) >= 2 and stem != w and stem in t)):
             hits.append(w)

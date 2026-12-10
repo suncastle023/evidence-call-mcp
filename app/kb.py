@@ -73,7 +73,7 @@ GLOSSARY: dict[str, list[tuple[re.Pattern, str]]] = {
         (re.compile(r"신청|서류"), "신청 방법 구비서류"),
     ],
     "cafe": [
-        (re.compile(r"몇 ?시|영업|문 ?(열|닫)|마감|오픈"), "영업시간"),
+        (re.compile(r"몇 ?시(?!간)|영업|문 ?(열|닫)|마감|오픈"), "영업시간"),
         (re.compile(r"쉬|휴무|문 ?닫|크리스마스|이브"), "정기휴무 임시휴무"),
         (re.compile(r"얼마|가격|값"), "메뉴 가격 원"),
         (re.compile(r"알레르기|알러지|땅콩|견과|성분|들어가"), "알레르기 성분 함유"),
@@ -86,6 +86,19 @@ GLOSSARY: dict[str, list[tuple[re.Pattern, str]]] = {
 def expand_query(kb_id: str, query: str) -> str:
     extra = [t for pat, t in GLOSSARY.get(kb_id, []) if pat.search(query)]
     return f"{query} {' '.join(extra)}" if extra else query
+
+
+# 질문 표현 자체가 주제를 가리키는 경우 ("몇 시까지 해요?" → 영업시간).
+# 여기 단어는 질문에서 나온 단어로 친다. "얼마"처럼 여러 주제에 걸치는 말은 넣지 않는다.
+INTENT: dict[str, list[tuple[re.Pattern, str]]] = {
+    "cafe": [
+        (re.compile(r"몇 ?시(?!간)|영업|문 ?(열|닫)|오픈"), "영업시간"),
+    ],
+}
+
+
+def intent_terms(kb_id: str, query: str) -> list[str]:
+    return [t for pat, t in INTENT.get(kb_id, []) if pat.search(query)]
 
 
 # ---------------------------------------------------------------- 조각 종류 (지침 문서용)
