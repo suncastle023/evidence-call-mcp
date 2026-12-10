@@ -73,7 +73,7 @@ GLOSSARY: dict[str, list[tuple[re.Pattern, str]]] = {
         (re.compile(r"신청|서류"), "신청 방법 구비서류"),
     ],
     "cafe": [
-        (re.compile(r"몇 ?시|영업|문 ?(열|닫)|마감|오픈"), "영업시간"),
+        (re.compile(r"몇 ?시(?!간)|영업|문 ?(열|닫)|마감|오픈"), "영업시간"),
         (re.compile(r"쉬|휴무|문 ?닫|크리스마스|이브"), "정기휴무 임시휴무"),
         (re.compile(r"얼마|가격|값"), "메뉴 가격 원"),
         (re.compile(r"알레르기|알러지|땅콩|견과|성분|들어가"), "알레르기 성분 함유"),
