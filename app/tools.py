@@ -891,7 +891,9 @@ def call_summary_sms(kb_id: str, transcript: str, office: str = "") -> dict:
         return _no_kb(kb_id)
     office = office or _routing().get(kb.kb_id, {}).get("office", "")
     turns = parse_transcript(transcript)
-    trace = _trace(kb, "sms", transcript, office)
+    # 빈 줄·줄바꿈·띄어쓰기 차이(PDF에서 복사한 대본 등)로 trace가 달라지지 않게, 화자와 말 내용만으로 계산한다
+    norm_turns = [[t["speaker"], " ".join(t["text"].split())] for t in turns] if turns else transcript
+    trace = _trace(kb, "sms", norm_turns, office)
     if not turns:
         return {"status": "ERROR", "trace_id": trace,
                 "error": "대본을 읽지 못했습니다. 줄마다 '[민원인] …', '[담당자] …'(또는 손님/직원/AI)처럼 화자를 붙여 주세요."}
