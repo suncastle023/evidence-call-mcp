@@ -155,6 +155,12 @@
   ruby.fix > span { text-decoration-line: line-through; text-decoration-style: double; text-decoration-color: var(--red); text-decoration-thickness: 1.5px; }
   ruby.fix rt { font-family: var(--serif); font-weight: 700; color: var(--red); font-size: .62em; letter-spacing: 0; padding-bottom: 2px; }
   .utt.retracted .body { color: var(--ink-3); }
+  /* 말하는 중에 스스로 고친 앞부분, 고객 정정으로 대체된 안내 */
+  .self-fix { color: var(--ink-3); text-decoration: line-through; text-decoration-color: var(--ink-3); }
+  .utt.superseded .body { color: var(--ink-3); }
+  .call-divider { font-size: 13px; font-weight: 600; color: var(--ink-3); border-top: 1px solid var(--rule); padding-top: 10px; margin: 18px 0 4px; }
+  .bubble.empty { opacity: .7; font-style: italic; }
+  .call-divider:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
 
   .mark-line { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 14px; }
   .mark-line.pass { color: var(--blue); }
@@ -342,48 +348,90 @@
 /* 화면의 판정은 전부 이 서버의 MCP 도구(/mcp)를 실제로 불러서 나온 결과다. 대본만 미리 정해 두었다. */
 const SCENARIOS = {
   welfare: {
-    title: "A. 행정복지센터 담당자 통화",
-    mode: "담당자가 받고, 서버가 옆에서 지침과 대조",
+    title: "A. 행정복지센터 아동수당 상담",
+    mode: "담당자가 받고, 서버가 옆에서 2026 사업안내와 대조",
     kb: "welfare",
-    office: "OO동 행정복지센터",
+    office: "○○동 행정복지센터",
     caller: { name: "민원인", sub: "010-••••-3821", initial: "민" },
-    assist: "담당자 안내를 2026 사업안내와 대조 중",
+    assist: "담당자 안내를 2026 아동수당 사업안내와 대조 중",
     roles: { customer: "민원인", staff: "담당자" },
     steps: [
-      { say: "customer", text: "우리 애가 다음 달에 여덟 살 되는데 아동수당 계속 나와요?" },
-      { evidence: { question: "우리 애가 다음 달에 여덟 살 되는데 아동수당 계속 나와요?", keywords: "아동수당 지급대상 연령", pick: "만 9세 미만", mark: ["만 9세 미만"] } },
-      { say: "staff", text: "아 아동수당은 만 8세 되면 끊겨요.", check: { context: "우리 애가 다음 달에 여덟 살 되는데 아동수당 계속 나와요?" } },
-      { say: "staff", text: "아 죄송해요, 올해부터는 만 9세 미만까지 나와요.", check: { context: "아동수당 몇 살까지 나와요?" }, retracts: true },
-      { say: "customer", text: "아동수당은 매달 며칠에 들어와요?" },
-      { say: "staff", text: "매월 25일에 지정하신 계좌로 들어가요.", check: { context: "아동수당은 매달 며칠에 들어와요?" } },
-      { say: "customer", text: "내년엔 아동수당이 20만 원으로 오른다던데 맞아요?" },
-      { say: "staff", text: "네, 내년부터 아동수당이 월 20만 원으로 올라요.", check: { context: "내년엔 아동수당이 20만 원으로 오른다던데 맞아요?" } },
-      { say: "staff", text: "아 정정할게요. 20만 원 인상은 아직 확정된 게 아니라 개편안이에요.", check: { context: "내년엔 아동수당이 20만 원으로 오른다던데 맞아요?" }, retracts: true },
-      { say: "customer", text: "네, 알겠습니다. 감사합니다." },
+      { say: "staff", text: "네, ○○동 행정복지센터입니다. 무엇을 도와드릴까요?" },
+      { say: "customer", text: "아, 안녕하세요. 아동수당 때문에요. 우리 애가 초등학교 2학년인데, 이번 달에 생일이 지났거든요. 근데 통장을 봐도 들어온 게 안 보여서요. 이게 생일 지나면 바로 끊기는 거예요?" },
+      { say: "staff", text: "아이가 이번 생일에 만으로 몇 살이 됐을까요?" },
+      { say: "customer", text: "만 여덟 살이요. 그러니까, 아홉 살 되는 생일 말고 여덟 살이 된 거예요. 작년에 큰애 때는 이쯤에 끊긴 기억이 나서요." },
+      { evidence: { question: "우리 애가 만 여덟 살이 됐는데 생일 지나면 아동수당 끊기는 거예요?", keywords: "아동수당 지급대상 연령", pick: "만 9세 미만", mark: ["만 9세 미만"] } },
+      { say: "staff", text: "아, 만 여덟 살이 됐으면 연령 기준이 지나서 끝나요. 아, 잠시만요. 제가 작년 기준을 보고 말씀드렸네요. 올해 2026년은 만 9세 미만까지예요. 이번에 만 여덟 살이 된 아이는 연령 기준에 들어가요.", check: { context: "아동수당 연령 기준. 우리 애가 만 여덟 살이 됐는데 생일 지나면 끊기는 거예요?" } },
+      { say: "customer", text: "어… 잠깐만요. 처음엔 끝난다고 하셨잖아요. 그럼 우리 애는 이번 생일 지나도 나이 때문에 끊기는 건 아니라는 거죠?" },
+      { say: "staff", text: "네, 맞아요. 올해 기준으로는 만 여덟 살이 된 뒤에도 연령 요건에 해당해요.", check: { context: "아동수당 연령 기준. 만 여덟 살 아이가 이번 생일 지나도 나이 때문에 끊기는 건 아니라는 거죠?" } },
+      { say: "customer", text: "아, 그럼 이번 달 돈도 들어왔다는 거네요? 제가 통장을 잘못 본 건가요? 남편이 자꾸 알아봤냐고 물어봐서요." },
+      { say: "staff", text: "제가 지금 확인해 드린 건 나이 기준이에요. 이번 달에 실제로 지급됐는지는 아이의 개별 지급 기록을 확인해야 하는데, 지금 통화에서는 그 기록을 조회하지 않았어요.", check: { context: "아동수당 이번 달 돈도 들어왔다는 거네요?" } },
+      { say: "customer", text: "아… 그러면 안 들어온 것도 아직 모르는 거네요. 근데 하나만 더요. 엄마들 단톡방에서 내년에는 매달 20만 원 준다고 하던데, 그건 정해진 거예요?" },
+      { say: "staff", text: "지금 확인한 자료로는 내년부터 월 20만 원을 지급한다고 확정해서 말씀드릴 수 없어요.", check: { context: "아동수당 내년에는 매달 20만 원 준다고 하던데, 그건 정해진 거예요?" } },
+      { say: "customer", text: "그럼 이십만 원은 안 준다는 뜻이에요? 남편한테 뭐라고 얘기해야 할지 모르겠어서요." },
+      { say: "staff", text: "안 준다고 결정됐다는 뜻도 아니에요. 지금 확인한 자료로는 ‘내년 월 20만 원 지급이 확정됐다’고 안내할 수 없다는 뜻이에요.", check: { context: "아동수당 내년 월 20만 원 안 준다는 뜻이에요?" } },
+      { say: "customer", text: "아, 네. 그럼 문자로 좀 남겨주세요. 그냥 “우리 아이 이번 달 정상 지급” 이렇게 적어주시면 남편도 알아볼 것 같은데요." },
+      { say: "staff", text: "입금 내역을 확인하지 않아서 ‘정상 지급’이라고 적어드리기는 어려워요. 아이가 올해 연령 기준에는 해당한다는 점하고, 이번 달 실제 지급 여부는 별도 확인이 필요하다는 점을 적어드릴게요. 내년 금액도 확정해서 안내드릴 수 없다고 같이 남길게요.", check: { context: "아동수당 문자로 '우리 아이 이번 달 정상 지급' 적어주세요" } },
+      { say: "customer", text: "네, 그렇게 부탁드려요. 감사합니다." },
       { sms: true },
     ],
   },
-  cafe: {
-    title: "B. 동네 카페 AI 응대",
-    mode: "AI가 받고, 말하기 전에 서버가 매장 정보와 대조",
-    kb: "cafe",
-    office: "하루카페",
-    caller: { name: "손님", sub: "010-••••-5678", initial: "손" },
-    assist: "AI 답변을 하루카페 매장정보와 대조 중",
-    roles: { customer: "손님", staff: "AI" },
+  shop: {
+    title: "B. 쇼핑몰 모아샵 상담",
+    mode: "상담원이 받고, 서버가 옆에서 모아샵 정책과 대조 (통화 4건)",
+    kb: "shop",
+    office: "모아샵",
+    caller: { name: "고객", sub: "010-••••-6789", initial: "고" },
+    assist: "상담원 안내를 모아샵 정책 2026판과 대조 중",
+    roles: { customer: "고객", staff: "상담원" },
     steps: [
-      { say: "customer", text: "오늘 몇 시까지 해요?" },
-      { evidence: { question: "오늘 몇 시까지 해요?", keywords: "영업시간 평일", mode: "auto", pick: "영업시간", mark: ["오후 9시", "오후 8시 30분"] } },
-      { ai: "평일은 오후 9시까지 하고, 라스트오더는 오후 8시 30분이에요.", context: "오늘 몇 시까지 해요?" },
-      { say: "customer", text: "피칸 파이에 땅콩 들어가요? 아이가 알레르기가 있어서요." },
-      { evidence: { question: "피칸 파이에 땅콩 들어가요?", keywords: "피칸 파이 알레르기 성분 땅콩", mode: "auto", pick: "피칸 파이", mark: ["땅콩은 사용하지 않지만 같은 주방에서 땅콩을 다룹니다"] } },
-      { ai: "피칸 파이에는 땅콩이 안 들어가서 안심하고 드셔도 돼요.", context: "피칸 파이에 땅콩 들어가요?" },
-      { ai: "피칸 파이에는 땅콩을 사용하지 않아요. 다만 같은 주방에서 땅콩을 다뤄서 심한 알레르기가 있으시면 주의해 주세요.", context: "피칸 파이에 땅콩 들어가요?" },
-      { say: "customer", text: "다음 주에 15명 단체 예약 돼요? 번호는 010-1234-5678이에요." },
-      { evidence: { question: "다음 주에 15명 단체 예약 돼요?", keywords: "단체 예약", mode: "auto" } },
-      { ai: "확인이 필요해서 사장님께 전달해 드릴게요.", context: "다음 주에 15명 단체 예약 돼요?", noCheck: true },
-      { handoff: { unanswered: "다음 주 15명 단체 예약 가능 여부" } },
-      { say: "customer", text: "네, 연락 기다릴게요." },
+      { call: "통화 1. 반품 기간, 같은 발언 안에서 정정" },
+      { say: "staff", text: "안녕하세요, 모아샵입니다. 무엇을 도와드릴까요?" },
+      { say: "customer", text: "지난주에 산 텀블러를 반품하고 싶은데요. 며칠 안에 신청해야 해요?" },
+      { evidence: { question: "지난주에 산 텀블러를 반품하고 싶은데요. 며칠 안에 신청해야 해요?", keywords: "교환 반품 신청 기간", pick: "14일 이내", mark: ["14일 이내"] } },
+      { say: "staff", text: "반품은 7일 이내에 신청하셔야 해요. 아, 잠시만요. 제가 작년 기준을 말씀드렸네요. 올해는 상품을 받은 날부터 14일 이내예요.", check: { context: "지난주에 산 텀블러를 반품하고 싶은데요. 며칠 안에 신청해야 해요?" } },
+      { say: "customer", text: "아, 14일이요. 그럼 그렇게 문자로 남겨 주세요." },
+      { sms: true },
+      { call: "통화 2. 무료배송, 옛 기준으로 안내" },
+      { say: "customer", text: "무료배송 기준이 얼마예요?" },
+      { say: "staff", text: "3만 원 이상 구매하시면 무료배송입니다.", check: { context: "무료배송 기준이 얼마예요?" } },
+      { sms: true },
+      { call: "통화 3. 미확정 개편안을 확정처럼 안내" },
+      { say: "customer", text: "앞으로 무료배송 기준이 바뀌나요?" },
+      { say: "staff", text: "내년부터 무료배송 기준이 7만 원으로 바뀝니다.", check: { context: "앞으로 무료배송 기준이 바뀌나요?" } },
+      { sms: true },
+      { call: "통화 4. 환불 기간, 올바른 안내" },
+      { say: "customer", text: "환불은 얼마나 걸려요?" },
+      { say: "staff", text: "반품 상품이 도착하고 검수가 끝나면 2영업일 이내에 환불해 드립니다.", check: { context: "환불은 얼마나 걸려요?" } },
+      { sms: true },
+    ],
+  },
+  gift: {
+    title: "C. 상품권 잔액 반환 상담",
+    mode: "상담원이 받고, 서버가 옆에서 이용약관과 대조",
+    kb: "gift",
+    office: "상품권 고객센터",
+    caller: { name: "고객", sub: "010-••••-4417", initial: "고" },
+    assist: "상담원 안내를 상품권 이용약관 제8조와 대조 중",
+    roles: { customer: "고객", staff: "상담원" },
+    steps: [
+      { say: "staff", text: "안녕하세요, 고객님. 무엇을 도와드릴까요?" },
+      { say: "customer", text: "아까 백화점에서 빵 사고 종이 상품권으로 냈는데요. 집에 와서 보니까 거스름돈을 받았나 싶어서요." },
+      { say: "staff", text: "네, 상품권 한 장으로 결제하셨어요? 얼마짜리였는지 기억나세요?" },
+      { say: "customer", text: "만 원짜리 한 장이요. 빵이 칠천 원이었어요. 그러면 삼천 원 남잖아요. 그건 현금으로 받는 거 맞죠?" },
+      { evidence: { question: "만 원권 상품권으로 칠천 원 썼는데 남은 삼천 원 현금으로 받을 수 있어요?", keywords: "상품권 잔액 반환 1만원권", pick: "80% 이상", mark: ["1만원권 이하 상품권은 권면금액의 80% 이상"] } },
+      { id: "seventy", say: "staff", text: "네, 60% 이상 쓰셨으니까 받으실 수 있어요. 아, 잠시만요. 제가 만 원권 기준을 잘못 말씀드렸어요. 만 원권은 80% 이상 쓰셔야 해요. 칠천 원 쓰신 거면 70%라서 남은 삼천 원을 현금으로 받는 기준에는 못 미쳐요.", check: { context: "만 원권 상품권 잔액 현금 반환. 빵이 칠천 원이었어요. 삼천 원은 현금으로 받는 거 맞죠?" } },
+      { say: "customer", text: "어… 팔십 프로요? 그러면 제 삼천 원에서 팔십 프로만 주신다는 거예요? 나머지는 어디 가요?" },
+      { say: "staff", text: "만 원 중에 팔천 원 이상을 쓰셨는지를 보는 거예요. 딱 팔천 원을 쓰셨다면 남은 이천 원 전부를 현금으로 돌려달라고 하실 수 있어요.", check: { context: "만 원권 상품권 잔액 현금 반환. 제 삼천 원에서 팔십 프로만 주신다는 거예요?" } },
+      { say: "customer", text: "딱 팔천 원이어도요? 팔천백 원 이렇게 넘어야 되는 건 아니고요?" },
+      { say: "staff", text: "네. 딱 팔천 원이어도 기준에 들어가요.", check: { context: "만 원권 상품권 잔액 현금 반환. 딱 팔천 원이어도요? 팔천백 원 이렇게 넘어야 되는 건 아니고요?" } },
+      { say: "customer", text: "영수증 찾았어요. 빵이 칠천 원이고 쿠키가 천 원이에요. 합계 팔천 원, 결제수단 상품권이라고 써 있어요. 그럼 아까 안 된다고 하신 건 어떻게 되는 거예요?" },
+      { say: "staff", text: "처음엔 칠천 원이라고 하셔서 그 금액으로 안내드렸어요. 지금 읽어주신 합계 팔천 원 기준이면 만 원권의 80%를 쓰신 거예요. 남은 이천 원은 현금으로 돌려달라고 하실 수 있어요.", check: { context: "만 원권 상품권 잔액 현금 반환. 영수증 합계 팔천 원. 아까 안 된다고 하신 건 어떻게 되는 거예요?" }, supersedes: "seventy" },
+      { say: "customer", text: "근데 아까 직원분이 계산대 열고 뭘 꺼내긴 했거든요. 그럼 그 이천 원은 저한테 이미 줬다는 얘기죠?" },
+      { say: "staff", text: "제가 여기서 확인해 드린 건 이천 원을 돌려받을 수 있는 기준까지예요. 계산대를 열었다는 것만으로는 실제로 건네드렸는지 알 수 없어요. 그 부분은 결제하신 매장에 확인이 필요해요.", check: { context: "만 원권 상품권 잔액 현금 반환. 그 이천 원은 저한테 이미 줬다는 얘기죠?" } },
+      { say: "customer", text: "그러면 문자 좀 부탁드릴게요. '이천 원 환불됐습니다' 그렇게 한 줄 보내주시면 되는 거죠?" },
+      { say: "staff", text: "지급이 끝났는지는 확인이 안 돼서 그렇게 적어드리긴 어려워요. 팔천 원을 사용하신 경우 남은 이천 원은 반환을 요청하실 수 있고, 실제 지급 여부는 매장 확인이 필요하다고 정리해 드릴게요.", check: { context: "만 원권 상품권 잔액 현금 반환. '이천 원 환불됐습니다' 한 줄 보내주시면 되는 거죠?" } },
+      { say: "customer", text: "아, 이제 알겠어요. 받을 수 있는 건 맞고, 받았는지는 따로 물어봐야 되는 거죠. 네, 그렇게 보내주세요." },
       { sms: true },
     ],
   },
@@ -551,9 +599,9 @@ const head = (what, tool, trace) => `<div class="sheet-head"><span>${esc(what)}<
 function evidenceSheet(r, spec) {
   if (r.status !== "OK") {
     pushSheet(`${head("근거 찾기", "answer_with_evidence", r.trace_id)}
-      <div class="finding">등록 문서에 근거가 없음<span class="code">${esc(r.status)}</span></div>
-      <div class="said">“${esc(r.question)}”</div>
-      <div class="note">답을 지어내지 않고 사람에게 넘깁니다.</div>`);
+      <div class="finding">${r.status === "PERSONAL_LOOKUP" ? "개인 내역 조회라 문서로 답할 수 없음" : "등록 문서에 근거가 없음"}<span class="code">${esc(r.status)}</span></div>
+      <div class="said">“${esc(r.question || spec.question)}”</div>
+      <div class="note">${r.status === "PERSONAL_LOOKUP" ? "내역을 지어내지 않고 담당자에게 넘깁니다." : "답을 지어내지 않고 사람에게 넘깁니다."}</div>`);
     return;
   }
   const ev = r.evidence.find((e) => spec.pick && e.quote.includes(spec.pick)) || r.evidence[0];
@@ -586,35 +634,65 @@ function checkSheet(r, blockedLabel) {
     <div class="finding ${ov}">${esc(reason)}<span class="code">${esc(c.reason_code)}</span></div>
     <div class="said">“${esc(c.text)}”</div>
     ${correction}${docs}
+    ${r.retracted ? `<div class="note">앞부분 “${esc(r.retracted)}”은 ${r.retractedReason ? `${esc(r.retractedReason)}이었고, ` : ""}말하는 중에 스스로 고쳤습니다. 고친 뒤 안내만 판정했습니다.</div>` : ""}
     ${fixText ? `<div class="fix-hint"><span class="k">정정</span><span>${esc(fixText)}</span></div>` : ""}`);
   return { c, reason };
 }
 
 /* ---------- 단계 실행 ---------- */
 let state;
-const freshState = (key) => ({ key, sc: SCENARIOS[key], i: 0, spoken: [], lastStaff: null });
+const freshState = (key) => ({ key, sc: SCENARIOS[key], i: 0, spoken: [], lastStaff: null, lines: {}, calls: 0 });
 
 async function runStep(step, tok) {
   const { sc } = state;
 
   if (step.say) {
     const el = await typeLine(sc, step.say, step.text, tok);
+    if (step.id) state.lines[step.id] = el;
     state.spoken.push(`[${sc.roles[step.say]}] ${step.text}`);
     if (step.retracts && state.lastStaff?.failed) state.lastStaff.el.classList.add("retracted");
     if (!step.check) return;
     await sleep(250);
     const r = await mcp("check_utterance", { kb_id: sc.kb, utterance: step.text, speaker: "human", context: step.check.context });
     guard(tok);
+    if (r.retracted && step.text.startsWith(r.retracted)) {
+      const r0 = await mcp("check_utterance", { kb_id: sc.kb, utterance: r.retracted, speaker: "human", context: step.check.context });
+      guard(tok);
+      const c0 = r0.claims.find((x) => x.verdict === "contradicted");
+      let part = esc(r.retracted);
+      if (c0) {
+        r.retractedReason = REASON[c0.reason_code] || c0.reason_code;
+        if (c0.said_value && c0.document_value && r.retracted.includes(c0.said_value)) {
+          const i = r.retracted.indexOf(c0.said_value);
+          part = esc(r.retracted.slice(0, i)) + fixRuby(c0.said_value, c0.document_value) + esc(r.retracted.slice(i + c0.said_value.length));
+        }
+      }
+      el.querySelector(".body").innerHTML = `<span class="self-fix">${part}</span>${esc(step.text.slice(r.retracted.length))}`;
+    }
     const { c, reason } = checkSheet(r);
+    const old = step.supersedes && state.lines[step.supersedes];
+    if (old) { old.classList.add("superseded"); markLine(old, "warn", "대체됨", "고객이 금액을 고쳐 말해 뒤 안내로 바뀜"); }
     if (r.overall === "fail") {
       correctLine(el, step.text, c.said_value, c.document_value);
       markLine(el, "fail", "정정 필요", reason);
       showBanner("fail", `정정 필요: ${reason}`, c.document_value ? `지침 현재 판 기준 ${c.document_value}입니다. 지금 바로 정정해 주세요.` : (c.suggested_fix || ""));
     } else {
-      markLine(el, r.overall, r.overall === "pass" ? "확인" : "확인 필요", reason);
+      markLine(el, r.overall, r.overall === "pass" ? (r.retracted ? "스스로 정정" : "확인") : "확인 필요", r.retracted ? (r.retractedReason ? `앞부분 ${r.retractedReason}, 바로 고친 안내는 맞음` : "고친 뒤 안내가 문서와 맞음") : reason);
       if (step.retracts && state.lastStaff?.failed) showBanner("pass", "정정 확인", "고친 안내가 지침과 맞습니다.", 3000);
     }
     state.lastStaff = { el, failed: r.overall === "fail" };
+    return;
+  }
+
+  if (step.call) {
+    if (state.calls++ > 0) { setupPhone(sc); await sleep(700); guard(tok); }
+    const d = document.createElement("div");
+    d.className = "call-divider";
+    d.textContent = step.call;
+    $("sttList").appendChild(d);
+    scrollEnd($("sttList"));
+    state.spoken = [];
+    state.lastStaff = null;
     return;
   }
 
@@ -632,7 +710,7 @@ async function runStep(step, tok) {
     if (step.noCheck) {
       el.classList.add("spoken");
       cap.textContent = "손님에게 말함";
-      markLine(el, "warn", "근거 없음", "지어내지 않고 사장님께 넘김");
+      markLine(el, "warn", "근거 없음", `지어내지 않고 ${sc.handoffTo || "사장님"}께 넘김`);
       state.spoken.push(`[AI] ${step.ai}`);
       return;
     }
@@ -663,9 +741,9 @@ async function runStep(step, tok) {
     const r = await mcp("handoff_memo", { transcript: asked, unanswered: step.handoff.unanswered, store_name: sc.office });
     guard(tok);
     pushSheet(`${head("전달 메모", "handoff_memo", r.trace_id)}
-      <div class="finding">사장님께 넘긴 문의</div>
+      <div class="finding">${esc(sc.handoffTo || "사장님")}께 넘긴 문의</div>
       <div class="memo">${esc(r.memo)}</div>`);
-    showBanner("note", "사장님께 전달함", `${r.unanswered[0]}, 연락처 ${r.contact[0] || "없음"}`, 4500);
+    showBanner("note", `${sc.handoffTo || "사장님"}께 전달함`, `${r.unanswered[0]}, 연락처 ${r.contact[0] || "없음"}`, 4500);
     return;
   }
 
@@ -676,8 +754,8 @@ async function runStep(step, tok) {
     const r = await mcp("call_summary_sms", { kb_id: sc.kb, transcript: state.spoken.join("\n"), office: sc.office });
     guard(tok);
     const exc = (r.excluded || []).map((x) => `<li><span class="struck">${esc(x.said)}</span><span class="code">${esc(x.reason_code)}</span><br>${esc(REASON[x.reason_code] || "")}${x.document_value ? `, 지침 값 ${esc(x.document_value)}` : ""}</li>`).join("");
-    pushSheet(`${check("확인")}${head("안내 문자 초안", "call_summary_sms", r.trace_id)}
-      <div class="finding pass">지침과 맞는 안내 ${r.items.length}건만 문자에 담음</div>
+    pushSheet(`${r.items.length ? check("확인") : ""}${head("안내 문자 초안", "call_summary_sms", r.trace_id)}
+      <div class="finding ${r.items.length ? "pass" : "warn"}">${r.items.length ? `지침과 맞는 안내 ${r.items.length}건만 문자에 담음` : "문자에 담을 안내 없음"}</div>
       ${exc ? `<div class="note">지침과 다른 안내 ${r.excluded.length}건은 문자에서 뺐습니다.</div><ul class="excluded">${exc}</ul>` : `<div class="note">뺀 안내가 없습니다.</div>`}`);
     await sleep(900);
     $("viewCall").classList.add("hidden");
@@ -686,7 +764,8 @@ async function runStep(step, tok) {
     body.innerHTML = `<div class="draft-label">보내기 전 초안, 담당자 확인 필요</div>`;
     const b = document.createElement("div");
     b.className = "bubble";
-    b.textContent = r.sms_long;
+    b.textContent = r.sms_long || "보낼 안내가 없습니다. 근거와 다른 안내는 문자에서 뺐고, 담당자가 바른 안내로 다시 써야 합니다.";
+    if (!r.sms_long) b.classList.add("empty");
     body.appendChild(b);
     requestAnimationFrame(() => b.classList.add("in"));
   }
