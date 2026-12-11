@@ -193,7 +193,10 @@ _CHANGE = re.compile(r"바뀌|바뀔|바뀝|변경|오르|오를|올라|오릅|�
 _CHANGE_WORDS = re.compile(r"\S*(?:바뀌|바뀔|바뀝|변경|오르|오를|올라|오릅|올리|올린|인상|인하|내려|내릴|내리|내린|달라|늘어|줄어|개편|폐지|없어지|없어집|생깁|생겨)\S*"
                            r"|내년\S*|후년\S*|앞으로|곧|조만간|다음\s*달\S*")
 _HEDGE_WORDS = re.compile(r"\S*(?:미확정|확정|예정|발표|검토|아직|않았|않아|아니)\S*|건|것은|거예요")
-_HEDGE = re.compile(r"미확정|확정되지\s*않|확정된\s*(건|것은)\s*아니|예정|발표|검토\s*중|아직")
+_HEDGE = re.compile(r"미확정|확정되지\s*않|확정된\s*(건|것은)\s*아니|예정|발표|검토\s*중|아직"
+                    r"|확정(해서|하여|적으로)?\s*(말씀|안내)\S*\s*(수\s*(가\s*)?없|어렵|못)"   # "확정해서 말씀드릴 수 없어요"
+                    r"|확정(됐|되었|된)\S*\s*(안내|말씀)\S*\s*(수\s*(가\s*)?없|어렵|못)"    # "확정됐다고 안내할 수 없어요"
+                    r"|결정(됐|되었|된)\S*\s*(뜻|것|건)\S*\s*아니")                          # "안 준다고 결정됐다는 뜻도 아니에요"
 
 
 def _claims(text: str) -> list[str]:
@@ -240,11 +243,14 @@ _CAUTION = re.compile(r"같은\s*(주방|공간|설비|시설)|교차\s*오염|�
 _DEFER = re.compile(r"(확인|알아)\S*\s*(보고|본\s*(뒤|후)|봐서|후에?|하고|해서|드리고)\s*(\S+\s*)?(안내|연락|알려|말씀)"
                     r"|(확인|알아)\S*\s*(해\s*)?(드릴게요|드리겠습니다)")
 # "실제 지급 여부는 매장 확인이 필요해요", "건네드렸는지 알 수 없어요"처럼 모른다·확인이 필요하다는 말 (단정이 아니다)
-_UNKNOWN = re.compile(r"확인이\s*필요|확인(하셔야|해\s*보셔야|이\s*안\s*(돼|되))|알\s*수\s*(없|가\s*없)|문의하셔야|문의해\s*보셔야")
+_UNKNOWN = re.compile(r"확인이\s*필요|확인(하셔야|해\s*보셔야|이\s*안\s*(돼|되))|알\s*수\s*(없|가\s*없)|문의하셔야|문의해\s*보셔야"
+                      r"|(확인|조회)해야|(확인|조회)하지\s*않")
 # 말하다가 스스로 고친 안내: 이 표현 앞의 말은 철회된 것으로 본다
-_RETRACT = re.compile(r"잘못\s*(말씀|안내|알려)|정정(할게요|합니다|드릴게요|해\s*드릴게요|하면|드리면)|다시\s*말씀드리면")
-_RETRACT_META = re.compile(r"^[^\d%]*잘못\s*(말씀|안내|알려)\S*\s*$")
+_OLD_BASIS = r"(작년|지난해|예전|이전|옛)\s*기준(을|으로)?\s*(보고\s*)?(말씀|안내|알려)"   # "작년 기준을 보고 말씀드렸네요"
+_RETRACT = re.compile(r"잘못\s*(말씀|안내|알려)|정정(할게요|합니다|드릴게요|해\s*드릴게요|하면|드리면)|다시\s*말씀드리면|" + _OLD_BASIS)
+_RETRACT_META = re.compile(r"^[^\d%]*(잘못\s*(말씀|안내|알려)|" + _OLD_BASIS + r")\S*\s*$")
 _PAUSE = re.compile(r"^(아|어|음|앗)?[\s,.]*(잠시만요|잠깐만요|잠깐요|아니)[\s,.!]*$")
+_SCOPE = re.compile(r"(확인|말씀|안내)(해\s*)?드린\s*(건|것은|부분은)")
 # 고객이 한 말을 되짚는 문장 ("처음엔 칠천 원이라고 하셔서 그 금액으로 안내드렸어요"): 안내가 아니다
 _REPORTED = re.compile(r"(이?라고|다고)\s*(하셔서|하셨|말씀하셔)")
 _ASSERT = re.compile(r"들어(가|있|갑)|함유|포함|있어요|있습니다|없어요|없습니다|않아요|않습니다|안\s*들어")
@@ -382,6 +388,51 @@ def _unknown_terms(kb: KB, said: str) -> list[str]:
     return out
 
 
+# 나이 기준 적용 판단. 기준 자체를 말하는 문장("만 9세 미만까지")은 여기서 보지 않는다.
+_AGE_LIMIT = re.compile(r"만\s*(\d+)\s*세\s*미만")
+_AGE_RULE_SAID = re.compile(r"\d+\s*세\s*(미만|이하|까지|이상|초과)")
+_AGE_POS = re.compile(r"(기준|요건|대상)\S*\s*(에\s*)?(들어|해당(해|돼|되|됩|합|하))|받(을|으실)\s*수\s*있|끊기(지\s*않|는\s*(건|것은)\s*아니)")
+_AGE_NEG = re.compile(r"끝나|끝납|끊기|끊겨|끊깁|못\s*받|안\s*나와|해당(하지\s*않|이?\s*안)|지나서|벗어나|제외")
+
+
+def _age_limit(kb: KB, q: str, scope: str):
+    for h in kb.search(f"{q} 지급대상 연령 만 세 미만", k=5, scope=scope, kinds=("body", "form")):
+        for sent in sentences(h["text"]):
+            m = _AGE_LIMIT.search(sent)
+            if m and not (scope == "current" and _PAST_SENT.search(sent)):
+                return int(m.group(1)), sent, h
+    return None
+
+
+def _age_rule(kb: KB, said: str, context: str, terms: list[str]) -> dict | None:
+    ages = quantities(said).get("나이", set())
+    if len(ages) != 1 or _AGE_RULE_SAID.search(said):
+        return None
+    pos = bool(_AGE_POS.search(said))
+    if not pos and not _AGE_NEG.search(said):
+        return None
+    age = next(iter(ages))
+    cur = _age_limit(kb, f"{context} {_topic(said)}", "current")
+    if not cur:
+        return None
+    limit, sent, h = cur
+    ok = (age < limit) == pos
+    res = dict(evidence=_ev(h, terms, quote=sent[:QUOTE_CHARS]))
+    if ok:
+        res.update(verdict="supported", reason_code="OK",
+                   reason=f"만 {age:g}세는 현재 기준(만 {limit}세 미만) {'안에 듭니다' if age < limit else '을 넘습니다'}. 판단이 근거와 맞습니다.")
+        return res
+    res.update(verdict="contradicted", reason_code="CONDITION_MISMATCH", document_value=f"만 {limit}세 미만",
+               reason=f"만 {age:g}세는 현재 기준(만 {limit}세 미만) {'안에 드는데 대상이 아니라고' if age < limit else '을 넘는데 대상이라고'} 안내했습니다.",
+               suggested_fix=f"현재 기준은 만 {limit}세 미만입니다. 만 {age:g}세는 {'연령 요건에 해당합니다' if age < limit else '연령 요건에 해당하지 않습니다'}.")
+    old = _age_limit(kb, f"{context} {_topic(said)}", "past")
+    if old and old[0] != limit and ((age < old[0]) == pos):
+        res["reason_code"] = "OUTDATED_VERSION"
+        res["outdated_evidence"] = _ev(old[2], terms, quote=old[1][:QUOTE_CHARS])
+        res["reason"] = f"이전 판 기준(만 {old[0]}세 미만)으로 안내했습니다. 현재 기준은 만 {limit}세 미만입니다."
+    return res
+
+
 def split_retraction(text: str) -> tuple[str, str]:
     """(철회된 앞부분, 고친 뒤 부분). 고친 표현이 없으면 ("", text)."""
     parts = [p.strip() for p in _SPLIT.split(text or "") if p and p.strip()]
@@ -417,6 +468,10 @@ def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "",
         res.update(verdict="supported", reason_code="OK", deferred=True,
                    reason="확인이 필요하다·알 수 없다는 말이라 사실을 단정하지 않았습니다.")
         return res
+    if _SCOPE.search(said) and not sq:
+        res.update(verdict="supported", reason_code="OK", deferred=True,
+                   reason="어디까지 확인했는지 밝힌 말이라 사실을 단정하지 않았습니다.")
+        return res
 
     # 사용 비율 기준 (상품권 잔액 반환 등): 권종별 비율, 사용률 계산, 경계값
     if scope == "current" and not is_safety:
@@ -426,6 +481,13 @@ def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "",
         if th:
             source, quote = th.pop("source"), th.pop("quote")
             res.update(th, evidence=_ev(source, terms, quote=quote[:QUOTE_CHARS]))
+            return res
+
+    # 나이 기준을 한 아이에게 적용한 안내 ("만 8세가 된 아이는 연령 기준에 들어가요")
+    if scope == "current" and not is_safety:
+        age = _age_rule(kb, said, context, terms)
+        if age:
+            res.update(age)
             return res
 
     # 표(상품·메뉴 목록)의 속성이 규칙(교환·반품 불가 등)에 걸리는 안내
@@ -475,6 +537,11 @@ def _check_claim(kb: KB, claim: str, context: str, speaker: str, full: str = "",
                            reason="등록 문서에 없는 앞으로의 변경을 확정처럼 안내했습니다.",
                            suggested_fix="문서에 없는 변경 계획입니다. 현재 기준만 안내하고, 바뀌면 다시 안내한다고 말하세요.")
             return res
+
+    if not sq and _HEDGE.search(said) and not _ASSERT.search(said):
+        res.update(verdict="supported", reason_code="OK", deferred=True,
+                   reason="확정되지 않았다·확정해서 말할 수 없다는 말이라 사실을 단정하지 않았습니다.")
+        return res
 
     if hits and scope == "current" and not trig and not is_safety:
         spec = photo_specs.verify(said, context, hits)

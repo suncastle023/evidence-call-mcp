@@ -83,6 +83,45 @@ def sms_on_gift_doc(transcript: str, doc: str = GIFT_DOC) -> dict:
     return T.call_summary_sms(kb_id, transcript) | {"_kb_id": kb_id}
 
 
+# 모아샵 정책 2025판·2026판 (가상 데이터): 반품 기간·환불 기간
+MOA_2025 = ("# 모아샵 정책 (가상 데이터, 2025판)\n"
+            "제4조(교환·반품 신청 기간) 상품을 받은 날부터 7일 이내에 신청해야 한다.\n\n"
+            "제7조(환불) 반품 상품이 도착해 검수를 마친 날부터 영업일 기준 3일 이내에 결제 수단으로 환불한다.")
+MOA_2026 = ("# 모아샵 정책 (가상 데이터, 2026판)\n"
+            "제4조(교환·반품 신청 기간) 상품을 받은 날부터 14일 이내에 신청해야 한다.\n\n"
+            "제7조(환불) 반품 상품이 도착해 검수를 마친 날부터 영업일 기준 2일 이내에 결제 수단으로 환불한다.")
+
+
+def moa_kb() -> str:
+    kb_id = T.ingest_docs(MOA_2025, "가상 모아샵 정책 2025판", "2025")["kb_id"]
+    T.ingest_docs(MOA_2026, "가상 모아샵 정책 2026판", "2026", kb_id=kb_id)
+    return kb_id
+
+
+def check_on_moa(utterance: str, context: str = "") -> dict:
+    kb_id = moa_kb()
+    return T.check_utterance(kb_id, utterance, "human", context) | {"_kb_id": kb_id}
+
+
+def sms_on_moa(transcript: str) -> dict:
+    kb_id = moa_kb()
+    return T.call_summary_sms(kb_id, transcript, "모아샵") | {"_kb_id": kb_id}
+
+
+# 행정 통화 (노션 시나리오): 만 8세 자녀에게 2026 기준 적용, 개인 지급 내역 미확인, 내년 20만 원 확정 불가
+WELFARE_CALL = """[담당자] 네, ○○동 행정복지센터입니다. 무엇을 도와드릴까요?
+[민원인] 아동수당 때문에요. 우리 애가 초등학교 2학년인데, 이번 달에 생일이 지났거든요. 이게 생일 지나면 바로 끊기는 거예요?
+[담당자] 아이가 이번 생일에 만으로 몇 살이 됐을까요?
+[민원인] 만 여덟 살이요.
+[담당자] 아, 만 여덟 살이 됐으면 연령 기준이 지나서 끝나요. 아, 잠시만요. 제가 작년 기준을 보고 말씀드렸네요. 올해 2026년은 만 9세 미만까지예요. 이번에 만 여덟 살이 된 아이는 연령 기준에 들어가요.
+[민원인] 그럼 이번 달 돈도 들어왔다는 거네요?
+[담당자] 제가 지금 확인해 드린 건 나이 기준이에요. 이번 달에 실제로 지급됐는지는 아이의 개별 지급 기록을 확인해야 하는데, 지금 통화에서는 그 기록을 조회하지 않았어요.
+[민원인] 내년에는 매달 20만 원 준다고 하던데, 그건 정해진 거예요?
+[담당자] 지금 확인한 자료로는 내년부터 월 20만 원을 지급한다고 확정해서 말씀드릴 수 없어요.
+[민원인] 그럼 문자로 "우리 아이 이번 달 정상 지급" 이렇게 적어주세요.
+[담당자] 입금 내역을 확인하지 않아서 ‘정상 지급’이라고 적어드리기는 어려워요. 아이가 올해 연령 기준에는 해당한다는 점하고, 이번 달 실제 지급 여부는 별도 확인이 필요하다는 점을 적어드릴게요. 내년 금액도 확정해서 안내드릴 수 없다고 같이 남길게요."""
+
+
 CASES = [
     # (이름, 함수, 인자, 확인 함수)
     ("A1 근거 카드: 초2 아동수당", T.answer_with_evidence,
@@ -260,6 +299,44 @@ CASES = [
      dict(transcript=GIFT_CALL, doc=LEGAL_GIFT_DOC),
      lambda r: {e["reason_code"] for e in r["excluded"]} == {"SELF_CORRECTED", "SUPERSEDED"}
      and "이천 원" in r["sms_long"] and "60%" not in r["sms_long"] and "매장에 확인" in r["sms_long"]),
+    ("W1 나이 기준 적용: 만 8세는 2026 기준에 해당", T.check_utterance,
+     dict(kb_id="welfare", utterance="이번에 만 여덟 살이 된 아이는 연령 기준에 들어가요.", speaker="human",
+          context="아동수당 연령 기준. 우리 애가 만 여덟 살이 됐는데 생일 지나면 끊기는 거예요?"),
+     lambda r: r["overall"] == "pass"),
+    ("W2 나이 기준 적용: 만 8세면 끝난다는 건 이전 판 기준", T.check_utterance,
+     dict(kb_id="welfare", utterance="만 여덟 살이 됐으면 연령 기준이 지나서 끝나요.", speaker="human",
+          context="아동수당 연령 기준. 우리 애가 만 여덟 살이 됐는데 생일 지나면 끊기는 거예요?"),
+     lambda r: r["overall"] == "fail" and r["claims"][0]["reason_code"] == "OUTDATED_VERSION"),
+    ("W3 '작년 기준을 보고 말씀드렸네요' 앞부분은 철회", T.check_utterance,
+     dict(kb_id="welfare", utterance="아, 만 여덟 살이 됐으면 연령 기준이 지나서 끝나요. 아, 잠시만요. 제가 작년 기준을 보고 말씀드렸네요. 올해 2026년은 만 9세 미만까지예요.",
+          speaker="human", context="아동수당 연령 기준"),
+     lambda r: r["overall"] == "pass" and "끝나요" in r["retracted"]),
+    ("W4 '확정해서 말씀드릴 수 없어요'는 유보", T.check_utterance,
+     dict(kb_id="welfare", utterance="지금 확인한 자료로는 내년부터 월 20만 원을 지급한다고 확정해서 말씀드릴 수 없어요.", speaker="human",
+          context="아동수당 내년에는 매달 20만 원 준다고 하던데, 그건 정해진 거예요?"),
+     lambda r: r["overall"] == "pass" and r["claims"][0]["reason_code"] == "UNCONFIRMED_HEDGED"),
+    ("W5 조회하지 않았다·확인한 범위는 단정이 아님", T.check_utterance,
+     dict(kb_id="welfare", utterance="제가 지금 확인해 드린 건 나이 기준이에요. 이번 달에 실제로 지급됐는지는 아이의 개별 지급 기록을 확인해야 하는데, 지금 통화에서는 그 기록을 조회하지 않았어요.",
+          speaker="human", context="아동수당 이번 달 돈도 들어왔다는 거네요?"),
+     lambda r: r["overall"] == "pass"),
+    ("W6 행정 통화 문자: 철회된 말만 빼고 기준·미확인·유보를 남김", T.call_summary_sms,
+     dict(kb_id="welfare", transcript=WELFARE_CALL, office="○○동 행정복지센터"),
+     lambda r: [e["reason_code"] for e in r["excluded"]] == ["SELF_CORRECTED"]
+     and "만 9세 미만" in r["sms_long"] and "조회하지 않았어요" in r["sms_long"] and "확정해서" in r["sms_long"]
+     and "끝나요" not in r["sms_long"]),
+    ("M1 반품 기간: '작년 기준을 말씀드렸네요' 정정", check_on_moa,
+     dict(utterance="반품은 7일 이내에 신청하셔야 해요. 아, 잠시만요. 제가 작년 기준을 말씀드렸네요. 올해는 상품을 받은 날부터 14일 이내예요.",
+          context="지난주에 산 텀블러를 반품하고 싶은데요. 며칠 안에 신청해야 해요?"),
+     lambda r: r["overall"] == "pass" and "7일" in r["retracted"]),
+    ("M2 반품 기간 문자: 14일만 남김", sms_on_moa,
+     dict(transcript="[고객] 텀블러 반품하려면 며칠 안에 신청해야 해요?\n[상담원] 반품은 7일 이내에 신청하셔야 해요. 아, 잠시만요. 제가 작년 기준을 말씀드렸네요. 올해는 상품을 받은 날부터 14일 이내예요."),
+     lambda r: "14일" in r["sms_long"] and "7일" not in r["sms_long"]),
+    ("M3 '2영업일'을 영업일 2일로 읽음", check_on_moa,
+     dict(utterance="반품 상품이 도착하고 검수가 끝나면 2영업일 이내에 환불해 드립니다.", context="환불은 얼마나 걸려요?"),
+     lambda r: r["overall"] == "pass"),
+    ("M4 '3영업일'은 이전 판 기준", check_on_moa,
+     dict(utterance="검수가 끝나면 3영업일 이내에 환불해 드립니다.", context="환불은 얼마나 걸려요?"),
+     lambda r: r["overall"] == "fail" and r["claims"][0]["reason_code"] == "OUTDATED_VERSION"),
     ("B5 전달 메모", T.handoff_memo,
      dict(transcript="[손님] 다음 주 토요일에 15명 단체 예약 돼요?\n[AI] 사장님께 전달해 드릴게요. 연락처 남겨 주시겠어요?\n[손님] 010-1234-5678이요",
           unanswered="단체 예약 가능 여부", store_name="하루카페"),

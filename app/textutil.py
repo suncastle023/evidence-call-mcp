@@ -109,6 +109,7 @@ def _numbers(text: str):
     t = korean_numbers(text)
     t = re.sub(r"(?<=\d),(?=\d{3})", "", t)   # 4,500원 → 4500원
     t = re.sub(r"(?<!\d)(19|20)\d\d\s*년", " ", t)   # "2026년"은 연도이지 기간이 아니다
+    t = re.sub(r"(\d+)\s*영업일", r"영업일 \1일", t)   # "2영업일" → "영업일 2일"
     # "12월 25일"은 날짜 → 기간이 아니라 날짜 종류로 (1225날짜)
     t = re.sub(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일", lambda m: f"{int(m.group(1)) * 100 + int(m.group(2))}날짜", t)
     return [(n, u) for n, u in NUM.findall(t)]
