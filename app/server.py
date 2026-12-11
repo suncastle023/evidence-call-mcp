@@ -12,7 +12,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import Field
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import FileResponse, JSONResponse
 
 from . import tools as T
 
@@ -127,6 +127,15 @@ def handoff_memo(
 @mcp.custom_route("/health", methods=["GET", "HEAD"])
 async def health(_: Request) -> JSONResponse:
     return JSONResponse({"status": "ok", "kbs": {k: len(v.chunks) for k, v in T.REG.kbs.items()}})
+
+
+DEMO_PAGE = os.path.join(os.path.dirname(__file__), "demo", "index.html")
+
+
+@mcp.custom_route("/demo", methods=["GET"])
+async def demo(_: Request) -> FileResponse:
+    """시연 화면: 통화 화면·받아쓰기·검증 결과를 한 화면에. 판정은 이 서버의 /mcp 도구를 실제로 불러서 나온다."""
+    return FileResponse(DEMO_PAGE, media_type="text/html; charset=utf-8")
 
 
 app = mcp.streamable_http_app()
