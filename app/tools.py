@@ -246,7 +246,7 @@ _DEFER = re.compile(r"(확인|알아)\S*\s*(보고|본\s*(뒤|후)|봐서|후에
 _UNKNOWN = re.compile(r"확인이\s*필요|확인(하셔야|해\s*보셔야|이\s*안\s*(돼|되))|알\s*수\s*(없|가\s*없)|문의하셔야|문의해\s*보셔야"
                       r"|(확인|조회)해야|(확인|조회)하지\s*않")
 # 말하다가 스스로 고친 안내: 이 표현 앞의 말은 철회된 것으로 본다
-_OLD_BASIS = r"(작년|지난해|예전|이전|옛)\s*기준(을|으로)?\s*(보고\s*)?(말씀|안내|알려)"   # "작년 기준을 보고 말씀드렸네요"
+_OLD_BASIS = r"(작년|지난해|예전|이전|옛)\s*기준(을|으로)?\s*(봤|보고\s*(말씀|안내|알려)|(말씀|안내|알려))"   # "작년 기준을 보고 말씀드렸네요", "작년 기준을 봤네요"
 _RETRACT = re.compile(r"잘못\s*(말씀|안내|알려)|정정(할게요|합니다|드릴게요|해\s*드릴게요|하면|드리면)|다시\s*말씀드리면|" + _OLD_BASIS)
 _RETRACT_META = re.compile(r"^[^\d%]*(잘못\s*(말씀|안내|알려)|" + _OLD_BASIS + r")\S*\s*$")
 _PAUSE = re.compile(r"^(아|어|음|앗)?[\s,.]*(잠시만요|잠깐만요|잠깐요|아니)[\s,.!]*$")
@@ -433,14 +433,29 @@ def _age_rule(kb: KB, said: str, context: str, terms: list[str]) -> dict | None:
     return res
 
 
+def _pause_correction(parts: list[str]) -> int | None:
+    """"60% 이상이에요. 아, 잠시만요. 80% 이상이에요."처럼 고친다는 말 없이 멈춘 뒤 같은 종류의 다른 값을 말하면 정정으로 본다.
+    멈춤 뒤에 같은 종류의 숫자가 없거나 값이 같으면 정정이 아니다(정정의 뒷부분을 가리키는 위치를 돌려준다)."""
+    for i, p in enumerate(parts):
+        if i == 0 or i == len(parts) - 1 or not _PAUSE.match(p):
+            continue
+        before, after = quantities(" ".join(parts[:i])), quantities(" ".join(parts[i + 1:]))
+        if any(k in after and not (before[k] & after[k]) for k in before):
+            return i
+    return None
+
+
 def split_retraction(text: str) -> tuple[str, str]:
     """(철회된 앞부분, 고친 뒤 부분). 고친 표현이 없으면 ("", text)."""
     parts = [p.strip() for p in _SPLIT.split(text or "") if p and p.strip()]
     idx = next((i for i, p in enumerate(parts) if _RETRACT.search(p)), None)
+    if idx is None:
+        idx = _pause_correction(parts)
     if idx is None or idx == 0:
         return "", text
     before = [p for p in parts[:idx] if not _PAUSE.match(p)]
     after = parts[idx:] if not _RETRACT_META.match(parts[idx]) else parts[idx + 1:]
+    after = [p for p in after if not _PAUSE.match(p)]
     if not before or not after:
         return "", text
     return " ".join(before), " ".join(after)
