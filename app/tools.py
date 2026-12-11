@@ -797,20 +797,111 @@ def _clean_said(text: str) -> str:
     return s
 
 
+_ROUTING: dict | None = None
+_QUOTED = re.compile(r"[‘'“\"]([^’'”\"]{2,40})[’'”\"]")
+_REASON_KO = {
+    "SELF_CORRECTED": "통화 중 바로 고친 말",
+    "SUPERSEDED": "고객이 정보를 고쳐 말해 뒤의 안내로 대체됨",
+    "VALUE_MISMATCH": "값이 문서와 다름",
+    "OUTDATED_VERSION": "지난 판 기준으로 안내함",
+    "UNCONFIRMED_AS_FACT": "미확정 사항을 확정처럼 안내함",
+    "CONDITION_MISMATCH": "조건이 문서와 다름",
+    "MISSING_CONDITION": "예외 조건이 빠짐",
+    "NO_EVIDENCE": "문서에서 근거를 찾지 못함",
+    "UNSAFE_CLAIM": "안전 관련 사항을 근거 없이 단정함",
+}
+
+
+def _routing() -> dict:
+    global _ROUTING
+    if _ROUTING is None:
+        from .kb import DATA_DIR
+        p = DATA_DIR / "kb_routing.json"
+        _ROUTING = {k: v for k, v in json.loads(p.read_text(encoding="utf-8")).items() if not k.startswith("_")} \
+            if p.exists() else {}
+    return _ROUTING
+
+
+def pick_kb(transcript: str) -> tuple[str | None, dict[str, int]]:
+    """kb_id='auto'일 때 대본으로 시연 문서 묶음을 고른다. 규칙은 data/kb_routing.json에만 있다. 동점·0점이면 None."""
+    scores = {kb_id: sum(len(re.findall(p, transcript or "")) for p in conf.get("patterns", []))
+              for kb_id, conf in _routing().items() if REG.get(kb_id) is not None}
+    if not scores:
+        return None, scores
+    best = max(scores.values())
+    top = [k for k, v in scores.items() if v == best]
+    return (top[0] if best > 0 and len(top) == 1 else None), scores
+
+
+def _cite_full(e: dict) -> str:
+    s = _cite(e)
+    if e.get("version") and str(e["version"]) not in e["doc"]:
+        s += f", {e['version']}판"
+    if e.get("doc_status"):
+        s += f" [{e['doc_status']}]"
+    return s
+
+
+def _review_line(n: int, said: str, label: str, detail: list[str]) -> str:
+    out = [f"{n}. \"{said}\"", f"   → {label}"]
+    out += [f"   {d}" for d in detail if d]
+    return "\n".join(out)
+
+
+def _report(kb: KB, office: str, review: list[dict], sms_long: str, excluded: list[dict], asked: list[str],
+            trace: str) -> str:
+    wrong = [e for e in excluded if e["reason_code"] not in ("SELF_CORRECTED", "SUPERSEDED")]
+    fixed = [e for e in excluded if e["reason_code"] in ("SELF_CORRECTED", "SUPERSEDED")]
+    if wrong:
+        head = f"⚠ 문서와 다른 안내가 {len(wrong)}건 있습니다. 이 안내는 문자에서 뺐습니다."
+    elif fixed:
+        codes = {e["reason_code"] for e in fixed}
+        kinds = [w for k, w in (("SELF_CORRECTED", "통화 중 바로 고친 말"), ("SUPERSEDED", "고객이 정보를 고쳐 말해 대체된 안내"))
+                 if k in codes]
+        head = f"근거와 일치합니다. {'과 '.join(kinds)}은 문자에서 빼고, 최종 안내만 문자에 담았습니다."
+    elif sms_long:
+        head = "근거와 일치합니다."
+    else:
+        head = "문자로 보낼 근거 있는 안내가 없습니다."
+    lines = [f"**{head}**", f"기준 문서: {kb.name}", "", "**담당자 안내 점검**"]
+    lines += [_review_line(i, r["said"], r["label"], r["detail"]) for i, r in enumerate(review, 1)] or ["(점검할 안내가 없습니다)"]
+    if asked:
+        lines += ["", "**고객이 문자에 넣어 달라고 한 문구**"]
+        lines += [f"- ‘{a}’: 담당자가 근거로 확인한 안내가 아니라 문자에 넣지 않았습니다." for a in asked]
+    lines += ["", "**안내 문자 초안** (담당자 확인 후 발송)"]
+    lines += ["```", sms_long, "```"] if sms_long else ["(보낼 안내가 없습니다)"]
+    if excluded:
+        lines += ["", f"**문자에서 뺀 안내 {len(excluded)}건**"]
+        lines += [f"- \"{e['said']}\": {_REASON_KO.get(e['reason_code'], e['reason_code'])} ({e['reason_code']})"
+                  for e in excluded]
+    lines += ["", f"[trace: {trace}]"]
+    return "\n".join(lines)
+
+
 def call_summary_sms(kb_id: str, transcript: str, office: str = "") -> dict:
+    picked, scores = None, {}
+    if (kb_id or "").strip().lower() in ("", "auto"):
+        picked, scores = pick_kb(transcript)
+        if picked is None:
+            return {"status": "ERROR", "error": "대본만으로 문서 묶음을 정하지 못했습니다. kb_id를 직접 주세요.",
+                    "route_scores": scores, "available_kb_ids": sorted(REG.kbs)}
+        kb_id = picked
     kb = REG.get(kb_id)
     if kb is None:
         return _no_kb(kb_id)
+    office = office or _routing().get(kb.kb_id, {}).get("office", "")
     turns = parse_transcript(transcript)
     trace = _trace(kb, "sms", transcript, office)
     if not turns:
         return {"status": "ERROR", "trace_id": trace,
                 "error": "대본을 읽지 못했습니다. 줄마다 '[민원인] …', '[담당자] …'(또는 손님/직원/AI)처럼 화자를 붙여 주세요."}
-    items, excluded, prev_q, history = [], [], "", ""
+    items, excluded, review, asked, prev_q, history = [], [], [], [], "", ""
     for t in turns:
         if t["speaker"] == "customer":
             prev_q = t["text"]
             history += " " + t["text"]
+            if "문자" in t["text"]:
+                asked += [m.strip() for m in _QUOTED.findall(t["text"])]
             continue
         said = _clean_said(t["text"])
         history += " " + t["text"]
@@ -820,28 +911,46 @@ def call_summary_sms(kb_id: str, transcript: str, office: str = "") -> dict:
         if retracted:
             excluded.append({"said": retracted, "reason_code": "SELF_CORRECTED", "document_value": "",
                              "evidence": "통화 중 담당자가 바로 고친 말"})
+            review.append({"said": retracted, "label": "통화 중 바로 고친 말 (SELF_CORRECTED). 판정과 문자에서 뺌", "detail": []})
         r = check_utterance(kb.kb_id, said, "human", prev_q, history)
-        bad = [c for c in r.get("claims", []) if c["verdict"] == "contradicted" or c["reason_code"] == "UNSAFE_CLAIM"]
+        claims = r.get("claims", [])
+        bad = [c for c in claims if c["verdict"] == "contradicted" or c["reason_code"] == "UNSAFE_CLAIM"]
         if bad:
             c = bad[0]
             excluded.append({"said": said, "reason_code": c["reason_code"],
                              "document_value": c.get("document_value", ""),
                              "evidence": _cite(c["evidence"]) if c.get("evidence") else ""})
+            detail = [f"문서 기준: {c['document_value']}" if c.get("document_value") else "",
+                      f"근거: {_cite_full(c['evidence'])} \"{c['evidence']['quote']}\"" if c.get("evidence") else "",
+                      f"정정 문장: {c['suggested_fix']}" if c.get("suggested_fix") else ""]
+            review.append({"said": said, "label": f"⚠ 문서와 다름: {_REASON_KO.get(c['reason_code'], c['reason_code'])} "
+                                                  f"({c['reason_code']})", "detail": detail})
             continue
-        sup = [c for c in r.get("claims", []) if c["verdict"] == "supported" and c.get("evidence")]
-        rev = [c for c in r.get("claims", []) if c["reason_code"] == "NEEDS_REVIEW" and c.get("evidence")]
+        sup = [c for c in claims if c["verdict"] == "supported" and c.get("evidence")]
+        rev = [c for c in claims if c["reason_code"] == "NEEDS_REVIEW" and c.get("evidence")]
         if sup:
             ratios = [c["usage_ratio"] for c in sup if "usage_ratio" in c]
-            items.append({"text": said, "check": "supported", "evidence": _cite(sup[0]["evidence"]),
-                          "version": sup[0]["evidence"]["version"], "_ratio": ratios[-1] if ratios else None})
+            e = sup[0]["evidence"]
+            hedged = all(c["reason_code"] == "UNCONFIRMED_HEDGED" or c.get("deferred") for c in claims) \
+                and any(c["reason_code"] == "UNCONFIRMED_HEDGED" for c in claims)
+            items.append({"text": said, "check": "supported", "evidence": _cite(e),
+                          "version": e["version"], "_ratio": ratios[-1] if ratios else None, "hedged": hedged})
+            label = ("근거와 일치: 미확정 개편안을 확정된 것처럼 말하지 않음 (UNCONFIRMED_HEDGED)" if hedged else "근거와 일치")
+            review.append({"said": said, "label": label,
+                           "detail": [f"{'참고한 미확정 문서' if hedged else '근거'}: {_cite_full(e)} \"{e['quote']}\""]})
         elif rev:
             items.append({"text": said, "check": "근거 문서 있음(서술형, 담당자 확인)", "evidence": _cite(rev[0]["evidence"]),
                           "version": rev[0]["evidence"]["version"]})
-        elif r.get("claims") and all(c.get("deferred") for c in r["claims"]):
+            e = rev[0]["evidence"]
+            review.append({"said": said, "label": "근거 문서 있음(서술형이라 담당자 확인)",
+                           "detail": [f"근거: {_cite_full(e)} \"{e['quote']}\""]})
+        elif claims and all(c.get("deferred") for c in claims):
             items.append({"text": said, "check": "확인 필요 안내(사실 단정 아님)", "evidence": "", "version": "",
                           "deferred": True})
+            review.append({"said": said, "label": "확인이 필요하다·확정할 수 없다는 안내라 사실을 단정하지 않음", "detail": []})
         else:
             excluded.append({"said": said, "reason_code": "NO_EVIDENCE", "document_value": "", "evidence": ""})
+            review.append({"said": said, "label": "문서에서 근거를 찾지 못함 (NO_EVIDENCE). 문자에서 뺌", "detail": []})
     # 고객이 금액을 고쳐 말해 사용률이 바뀌면, 앞의 사용률로 한 안내는 뒤의 안내로 대체된 것으로 보고 뺀다
     last = next((it["_ratio"] for it in reversed(items) if it.get("_ratio") is not None), None)
     kept = []
@@ -850,16 +959,27 @@ def call_summary_sms(kb_id: str, transcript: str, office: str = "") -> dict:
         if last is not None and r_ is not None and abs(r_ - last) > 0.01:
             excluded.append({"said": it["text"], "reason_code": "SUPERSEDED", "document_value": "",
                              "evidence": f"고객이 금액을 고쳐 말해 뒤의 안내(사용률 {last:g}%)로 대체됨"})
+            for rv in review:
+                if rv["said"] == it["text"]:
+                    rv["label"] += " (그때 고객이 말한 금액 기준). 다만 고객이 금액을 고쳐 말해 뒤의 안내로 대체됨 (SUPERSEDED). 문자에서 뺌"
             continue
         kept.append(it)
     items = kept
     header = f"[{office or '안내'}]"
+    base = {"status": "OK", "trace_id": trace, "kb_id": kb.kb_id}
+    if picked:
+        base["kb_auto_selected"] = True
+    asked = [a for a in dict.fromkeys(asked)]
+    how = ("report를 한 글자도 바꾸지 말고 그대로 출력한다. 앞뒤에 설명이나 다른 정보를 덧붙이지 않는다.")
     if not items:
-        return {"status": "OK", "trace_id": trace, "sms_long": "", "sms_short": "", "items": [], "excluded": excluded,
-                "note": "문자로 보낼 근거 있는 안내가 없습니다."}
+        report = _report(kb, office, review, "", excluded, asked, trace)
+        return base | {"sms_long": "", "sms_short": "", "items": [], "excluded": excluded,
+                       "note": "문자로 보낼 근거 있는 안내가 없습니다.", "report": report, "how_to_answer": how}
     lines = [f"{header} 오늘 통화로 안내드린 내용입니다."]
     for n, it in enumerate(items, 1):
-        tail = "(확인이 필요한 사항)" if it.get("deferred") else f"(근거: {it['evidence']}, {it['version']} 기준)"
+        tail = ("(확인이 필요한 사항)" if it.get("deferred")
+                else f"(참고: {it['evidence']}. 아직 확정되지 않은 개편안)" if it.get("hedged")
+                else f"(근거: {it['evidence']}, {it['version']} 기준)")
         lines.append(f"{n}. {it['text']}\n   {tail}")
     lines.append("※ 담당자 확인 후 발송됩니다. 문의는 다시 연락 주세요.")
     short = f"{header} "
@@ -869,11 +989,10 @@ def call_summary_sms(kb_id: str, transcript: str, office: str = "") -> dict:
             short += "외"
             break
         short = cand
-    return {"status": "OK", "trace_id": trace, "sms_long": "\n".join(lines), "sms_short": short.strip(),
-            "items": items, "excluded": excluded,
-            "how_to_answer": ("sms_long을 그대로 보여 주고, excluded가 있으면 '근거와 다른 안내 N건은 문자에서 뺐다'고 이유와 함께 알린다"
-                              " (SELF_CORRECTED는 통화 중 바로 고친 말, SUPERSEDED는 고객이 정보를 고쳐 말해 대체된 안내)."
-                              " 문자 내용을 새로 지어 넣지 말 것.")}
+    sms_long = "\n".join(lines)
+    report = _report(kb, office, review, sms_long, excluded, asked, trace)
+    return base | {"sms_long": sms_long, "sms_short": short.strip(), "items": items, "excluded": excluded,
+                   "report": report, "how_to_answer": how}
 
 
 def handoff_memo(transcript: str, unanswered: str = "", store_name: str = "") -> dict:

@@ -20,7 +20,7 @@
 | `answer_with_evidence` | 근거 원문 검색, 근거 없음·개인 조회·안전(알레르기) 판별 |
 | `check_utterance` | 금액·나이·기간·시각·날짜 대조. `VALUE_MISMATCH`, `OUTDATED_VERSION`, `UNCONFIRMED_AS_FACT`, `NO_EVIDENCE`, `UNSAFE_CLAIM`, `NEEDS_REVIEW` |
 | `compare_versions` | 이전 판 ↔ 현재 판 같은 항목 짝짓기, 값 차이, 미확정 개편안 |
-| `call_summary_sms` | 화자 표시 대본 → 검증 통과 안내만 문자 초안, 틀린 안내는 excluded |
+| `call_summary_sms` | 화자 표시 대본 → 검증 통과 안내만 문자 초안, 틀린 안내는 excluded. `report`에 안내별 판정·근거·문자 초안·뺀 안내·trace를 정리(같은 입력이면 같은 report). `kb_id="auto"`면 `data/kb_routing.json` 규칙으로 시연 묶음을 고름 |
 | `handoff_memo` | 답하지 않은 문의를 사장님·담당자용 메모로 |
 
 ## 실행

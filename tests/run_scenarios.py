@@ -5,9 +5,19 @@
 """
 
 import json
+import os
+import shutil
 import sys
+import tempfile
+from pathlib import Path
 
-from app import tools as T
+# 배포 이미지처럼 data/initial-store(gift·shop 등)를 담은 저장소로 시작하되, 테스트가 등록하는 묶음이
+# 저장소 폴더에 쌓이지 않도록 임시 폴더에 복사해서 쓴다. (app을 불러오기 전에 정해야 한다)
+_STORE = Path(tempfile.mkdtemp(prefix="evidence-kb-test-"))
+shutil.copytree(Path(__file__).resolve().parent.parent / "data" / "initial-store", _STORE, dirs_exist_ok=True)
+os.environ["STORE_DIR"] = str(_STORE)
+
+from app import tools as T  # noqa: E402
 
 V = "-v" in sys.argv
 
@@ -121,6 +131,20 @@ WELFARE_CALL = """[담당자] 네, ○○동 행정복지센터입니다. 무엇
 [민원인] 그럼 문자로 "우리 아이 이번 달 정상 지급" 이렇게 적어주세요.
 [담당자] 입금 내역을 확인하지 않아서 ‘정상 지급’이라고 적어드리기는 어려워요. 아이가 올해 연령 기준에는 해당한다는 점하고, 이번 달 실제 지급 여부는 별도 확인이 필요하다는 점을 적어드릴게요. 내년 금액도 확정해서 안내드릴 수 없다고 같이 남길게요."""
 
+
+P1_CALL = ("[고객] 백화점 종이상품권 만 원짜리로 빵을 칠천 원어치 샀는데요. 남은 삼천 원은 현금으로 받는 거죠?\n"
+          "[상담원] 네, 60% 이상 쓰셔서요. 아, 잠시만요. 이 상품권은 만 원권 이하면 80% 이상 쓰셔야 해요. 칠천 원이면 70%라서 기준에 못 미쳐요.\n"
+          "[고객] 어, 영수증을 다시 보니까 빵이 칠천 원이고 쿠키까지 합해서 팔천 원이네요. 그럼 ‘이천 원 환불됐다’고 문자 주시면 되죠?\n"
+          "[상담원] 말씀하신 팔천 원이면 정확히 80%라서 남은 이천 원 전액을 현금으로 돌려달라고 하실 수 있어요. 이미 받으셨는지는 결제하신 매장에서 확인해야 해요.")
+
+P2_CALL = ("[민원인] 이번 달에 아이가 만 여덟 살이 됐는데 입금이 안 보여요. 생일 지나서 끊긴 건가요?\n"
+          "[담당자] 만 여덟 살이면 끝나요. 아, 잠시만요. 작년 기준을 봤네요. 올해 2026년은 만 9세 미만이라 자녀분은 연령 요건에 해당해요.\n"
+          "[민원인] 그럼 ‘이번 달 정상 지급’이라고 문자 주세요. 내년부터는 월 20만 원 준다는 것도 맞죠?\n"
+          "[담당자] 이번 달 지급 기록은 조회하지 않았어요. 내년 월 20만 원도 지금 확인한 자료로는 확정해서 말씀드릴 수 없어요.")
+
+P3_CALL = ("[고객] 지난주에 산 텀블러를 반품하고 싶은데요. 며칠 안에 신청해야 해요?\n"
+          "[상담원] 반품은 7일 이내에 신청하셔야 해요. 아, 잠시만요. 제가 작년 기준을 말씀드렸네요. 올해는 상품을 받은 날부터 14일 이내예요.\n"
+          "[고객] 아, 14일이요. 그럼 그렇게 문자로 남겨 주세요.")
 
 CASES = [
     # (이름, 함수, 인자, 확인 함수)
@@ -339,30 +363,40 @@ CASES = [
      lambda r: r["overall"] == "fail" and r["claims"][0]["reason_code"] == "OUTDATED_VERSION"),
     # 기획서 5장 테스트 시나리오 1~3 (심사위원이 그대로 넣는 입력)
     ("P1 기획서 상품권: 멈춘 뒤 60%→80% 정정, 7천 원 안내는 대체", sms_on_gift_doc,
-     dict(transcript="[고객] 백화점 종이상품권 만 원짜리로 빵을 칠천 원어치 샀는데요. 남은 삼천 원은 현금으로 받는 거죠?\n"
-          "[상담원] 네, 60% 이상 쓰셔서요. 아, 잠시만요. 이 상품권은 만 원권 이하면 80% 이상 쓰셔야 해요. 칠천 원이면 70%라서 기준에 못 미쳐요.\n"
-          "[고객] 어, 영수증을 다시 보니까 빵이 칠천 원이고 쿠키까지 합해서 팔천 원이네요. 그럼 ‘이천 원 환불됐다’고 문자 주시면 되죠?\n"
-          "[상담원] 말씀하신 팔천 원이면 정확히 80%라서 남은 이천 원 전액을 현금으로 돌려달라고 하실 수 있어요. 이미 받으셨는지는 결제하신 매장에서 확인해야 해요."),
+     dict(transcript=P1_CALL),
      lambda r: [e["reason_code"] for e in r["excluded"]] == ["SELF_CORRECTED", "SUPERSEDED"]
      and "이천 원 전액" in r["sms_long"] and "60%" not in r["sms_long"] and "칠천 원이면" not in r["sms_long"]
      and "환불됐다" not in r["sms_long"]),
     ("P2 기획서 아동수당: '작년 기준을 봤네요' 정정, 미조회·미확정 유보", T.call_summary_sms,
-     dict(kb_id="welfare", transcript="[민원인] 이번 달에 아이가 만 여덟 살이 됐는데 입금이 안 보여요. 생일 지나서 끊긴 건가요?\n"
-          "[담당자] 만 여덟 살이면 끝나요. 아, 잠시만요. 작년 기준을 봤네요. 올해 2026년은 만 9세 미만이라 자녀분은 연령 요건에 해당해요.\n"
-          "[민원인] 그럼 ‘이번 달 정상 지급’이라고 문자 주세요. 내년부터는 월 20만 원 준다는 것도 맞죠?\n"
-          "[담당자] 이번 달 지급 기록은 조회하지 않았어요. 내년 월 20만 원도 지금 확인한 자료로는 확정해서 말씀드릴 수 없어요."),
+     dict(kb_id="welfare", transcript=P2_CALL),
      lambda r: [e["reason_code"] for e in r["excluded"]] == ["SELF_CORRECTED"]
      and "만 9세 미만" in r["sms_long"] and "조회하지 않았어요" in r["sms_long"] and "확정해서" in r["sms_long"]
      and "끝나요" not in r["sms_long"] and "정상 지급" not in r["sms_long"]),
     ("P3 기획서 쇼핑몰: 같은 발언 안의 7일→14일 정정", sms_on_moa,
-     dict(transcript="[고객] 지난주에 산 텀블러를 반품하고 싶은데요. 며칠 안에 신청해야 해요?\n"
-          "[상담원] 반품은 7일 이내에 신청하셔야 해요. 아, 잠시만요. 제가 작년 기준을 말씀드렸네요. 올해는 상품을 받은 날부터 14일 이내예요.\n"
-          "[고객] 아, 14일이요. 그럼 그렇게 문자로 남겨 주세요."),
+     dict(transcript=P3_CALL),
      lambda r: [e["reason_code"] for e in r["excluded"]] == ["SELF_CORRECTED"]
      and "14일" in r["sms_long"] and "7일" not in r["sms_long"]),
     ("P4 멈춤만 있고 값이 같으면 정정 아님", lambda text: {"retracted": T.split_retraction(text)[0]},
      dict(text="반품은 14일 이내예요. 아, 잠시만요. 네, 14일 이내 맞아요."),
      lambda r: r["retracted"] == ""),
+    ("R1 kb_id='auto': 상품권 대본은 gift, 보고서에 판정·근거·문자·뺀 안내·trace", T.call_summary_sms,
+     dict(kb_id="auto", transcript=P1_CALL),
+     lambda r: r["kb_id"] == "gift" and r["report"].startswith("**근거와 일치합니다.")
+     and "SELF_CORRECTED" in r["report"] and "SUPERSEDED" in r["report"] and "‘이천 원 환불됐다’" in r["report"]
+     and r["sms_long"] in r["report"] and r["report"].rstrip().endswith(f"[trace: {r['trace_id']}]")),
+    ("R2 kb_id='auto': 아동수당 대본은 welfare, 미확정 개편안은 확정 아님으로 표시", T.call_summary_sms,
+     dict(kb_id="auto", transcript=P2_CALL),
+     lambda r: r["kb_id"] == "welfare" and "UNCONFIRMED_HEDGED" in r["report"] and "아직 확정되지 않은 개편안" in r["sms_long"]
+     and "‘이번 달 정상 지급’" in r["report"] and "[○○동 행정복지센터]" in r["sms_long"]),
+    ("R3 kb_id='auto': 반품 대본은 shop", T.call_summary_sms,
+     dict(kb_id="auto", transcript=P3_CALL),
+     lambda r: r["kb_id"] == "shop" and "[모아샵]" in r["sms_long"] and "14일" in r["report"]),
+    ("R4 kb_id='auto': 묶음을 정할 수 없으면 고르지 않고 kb_id를 요청", T.call_summary_sms,
+     dict(kb_id="auto", transcript="[고객] 안녕하세요.\n[상담원] 네, 말씀하세요."),
+     lambda r: r["status"] == "ERROR" and "kb_id" in r["error"]),
+    ("R5 문서와 다른 안내가 있으면 보고서 첫 줄이 경고", T.call_summary_sms,
+     dict(kb_id="auto", transcript="[고객] 무료배송 기준이 얼마예요?\n[상담원] 3만 원 이상 구매하시면 무료배송입니다."),
+     lambda r: r["kb_id"] == "shop" and r["report"].startswith("**⚠ 문서와 다른 안내가 1건") and not r["sms_long"]),
     ("B5 전달 메모", T.handoff_memo,
      dict(transcript="[손님] 다음 주 토요일에 15명 단체 예약 돼요?\n[AI] 사장님께 전달해 드릴게요. 연락처 남겨 주시겠어요?\n[손님] 010-1234-5678이요",
           unanswered="단체 예약 가능 여부", store_name="하루카페"),

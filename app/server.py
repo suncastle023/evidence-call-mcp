@@ -20,8 +20,9 @@ INSTRUCTIONS = """등록한 문서(지침·메뉴판·안내문)를 근거로, �
 - 질문에 답할 때: answer_with_evidence → 근거 quote로만 답을 쓴다 → 보낼 답은 check_utterance(speaker='ai')로 검증.
 - 사람(담당자)이 한 안내를 점검할 때: check_utterance(speaker='human').
 - '작년엔/예전엔/내년엔' 질문: compare_versions.
-- 통화가 끝나면: call_summary_sms. 답하지 못한 손님 문의는 handoff_memo.
-시연 묶음: kb_id='welfare'(아동수당 2025·2026판 등, 행정 민원), kb_id='cafe'(가상 카페, 가게 AI 응대)."""
+- 화자를 표시한 통화 대본: call_summary_sms(kb_id='auto')를 한 번만 부르고, 돌려받은 report를 그대로 보여 준다.
+- 답하지 못한 손님 문의는 handoff_memo.
+시연 묶음: kb_id='welfare'(아동수당 2025·2026판 등, 행정 민원), 'shop'(가상 쇼핑몰 모아샵 정책), 'gift'(가상 상품권 이용약관), 'cafe'(가상 카페, 가게 AI 응대)."""
 
 mcp = FastMCP(
     "evidence-call-mcp",
@@ -34,8 +35,8 @@ mcp = FastMCP(
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
 
-KbId = Annotated[str, Field(description="문서 묶음 ID. 시연용 'welfare'(아동수당 등 복지 지침) 또는 'cafe'(가상 카페), "
-                                        "또는 ingest_docs가 돌려준 kb_id")]
+KbId = Annotated[str, Field(description="문서 묶음 ID. 시연용 'welfare'(아동수당 등 복지 지침), 'shop'(가상 쇼핑몰), "
+                                        "'gift'(가상 상품권 약관), 'cafe'(가상 카페), 또는 ingest_docs가 돌려준 kb_id")]
 
 
 @mcp.tool()
@@ -103,14 +104,16 @@ def compare_versions(
 
 @mcp.tool()
 def call_summary_sms(
-    kb_id: KbId,
+    kb_id: Annotated[str, Field(description="문서 묶음 ID. 'auto'면 대본 내용으로 시연 묶음(welfare·shop·gift·cafe)을 "
+                                            "서버가 고른다. ingest_docs로 등록한 묶음은 그 kb_id를 직접 준다")],
     transcript: Annotated[str, Field(description="화자를 표시한 통화 대본. 줄마다 '[민원인] …' / '[담당자] …' "
                                                  "(손님·고객 / 직원·사장·AI도 가능)")],
     office: Annotated[str, Field(description="문자 머리말에 넣을 기관·가게 이름(선택)")] = "",
 ) -> dict:
     """통화가 끝난 뒤, 담당자(또는 AI)가 실제로 한 안내 중 문서 근거를 통과한 것만 모아 근거가 달린 안내 문자 초안을 만든다.
     문서와 다른 안내는 excluded로 빼고 이유를 알려 준다(SELF_CORRECTED: 통화 중 바로 고친 말,
-    SUPERSEDED: 고객이 금액 등을 고쳐 말해 뒤의 안내로 대체됨). 문자는 사람이 확인한 뒤 보낸다."""
+    SUPERSEDED: 고객이 금액 등을 고쳐 말해 뒤의 안내로 대체됨). 문자는 사람이 확인한 뒤 보낸다.
+    report에는 안내별 판정·근거 원문·문자 초안·뺀 안내·trace가 정리돼 있다. 같은 입력이면 report도 같다. report를 그대로 보여 준다."""
     return T.call_summary_sms(kb_id, transcript, office)
 
 
