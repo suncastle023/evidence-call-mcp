@@ -397,6 +397,11 @@ CASES = [
     ("R5 문서와 다른 안내가 있으면 보고서 첫 줄이 경고", T.call_summary_sms,
      dict(kb_id="auto", transcript="[고객] 무료배송 기준이 얼마예요?\n[상담원] 3만 원 이상 구매하시면 무료배송입니다."),
      lambda r: r["kb_id"] == "shop" and r["report"].startswith("**⚠ 문서와 다른 안내가 1건") and not r["sms_long"]),
+    ("R6 빈 줄·PDF식 줄바꿈이 섞여도 보고서와 trace가 같음",
+     lambda t: {"same": len({(r["report"], r["trace_id"]) for r in (T.call_summary_sms("auto", x) for x in
+                (t, t.replace("\n", "\n\n"), t.replace("이 상품권은 만 원권", "이 상품권은\n만 원권").replace("  ", " ")))}) == 1},
+     dict(t=P1_CALL),
+     lambda r: r["same"]),
     ("B5 전달 메모", T.handoff_memo,
      dict(transcript="[손님] 다음 주 토요일에 15명 단체 예약 돼요?\n[AI] 사장님께 전달해 드릴게요. 연락처 남겨 주시겠어요?\n[손님] 010-1234-5678이요",
           unanswered="단체 예약 가능 여부", store_name="하루카페"),
