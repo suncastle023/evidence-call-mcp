@@ -1,0 +1,761 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>근거 검증 통화 시연</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=Noto+Serif+KR:wght@400;600;700&display=swap">
+<style>
+  /* 디자인 원칙
+     - 한국 공문서의 정정 방식을 그대로 쓴다: 틀린 말은 빨간 두 줄, 위에 바른 값, 정정 도장.
+     - 맞는 말은 파란 볼펜 확인. 빨강과 파랑 외에는 잉크를 쓰지 않는다.
+     - 지침서 원문은 명조(Noto Serif KR), 화면 글자는 IBM Plex Sans KR.
+     - 눈에 띄는 순간은 하나: 틀린 안내에 도장이 찍히고 핸드폰이 떨리는 때. */
+  :root {
+    --stone: #e6e8e3;
+    --sheet: #fbfbf8;
+    --ink: #1c2433;
+    --ink-2: #4c5465;
+    --ink-3: #6d7484;
+    --rule: rgba(28, 36, 51, .12);
+    --rule-2: rgba(28, 36, 51, .2);
+    --red: #c42e28;
+    --blue: #2149a0;
+    --amber: #8a5a00;
+    --marker: rgba(255, 214, 0, .55);
+    --ease: cubic-bezier(.22, 1, .36, 1);
+    --sans: "IBM Plex Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+    --serif: "Noto Serif KR", "AppleMyungjo", "Batang", serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--stone);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.6;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+  /* ---------- 틀 ---------- */
+  .stage { height: 100vh; display: grid; grid-template-rows: auto 1fr; padding: 24px 40px 32px; gap: 24px; }
+  header { display: flex; align-items: center; gap: 16px; min-height: 32px; }
+  header h1 { font-size: 20px; font-weight: 700; }
+  .mode { font-size: 15px; color: var(--ink-2); }
+  .mcp-status { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-3); }
+  .mcp-status code { font-family: var(--mono); font-size: 12px; color: var(--ink-2); }
+  .mcp-status .dot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--ink-3); }
+  .mcp-status.busy .dot { background: var(--ink-2); border-color: var(--ink-2); animation: blink .8s infinite; }
+  .mcp-status.ok .dot { background: var(--blue); border-color: var(--blue); }
+  @keyframes blink { 50% { opacity: .25; } }
+
+  .cols { display: grid; grid-template-columns: 360px minmax(0, 1fr) minmax(0, 1.05fr); gap: 40px; min-height: 0; }
+  .col-title { font-size: 15px; font-weight: 600; margin-bottom: 12px; color: var(--ink-2); }
+
+  /* ---------- 핸드폰: 창구 위에 놓인 실제 기기 ---------- */
+  .phone-wrap { display: flex; align-items: center; justify-content: center; min-height: 0; }
+  .phone {
+    width: 340px; height: min(700px, calc(100vh - 120px));
+    border-radius: 48px; background: #0c0d0f; padding: 12px; position: relative;
+    box-shadow: 0 0 0 2px #2b2d31, 0 2px 4px rgba(28, 36, 51, .2), 0 32px 64px rgba(28, 36, 51, .28);
+  }
+  .phone.shake { animation: shake .4s var(--ease); }
+  @keyframes shake { 20% { transform: translateX(-6px); } 40% { transform: translateX(6px); } 60% { transform: translateX(-4px); } 80% { transform: translateX(4px); } }
+  .screen { position: relative; height: 100%; border-radius: 36px; overflow: hidden; background: linear-gradient(180deg, #202125 0%, #131416 64%); color: #eeeef0; }
+  .notch { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); width: 96px; height: 28px; border-radius: 14px; background: #0c0d0f; z-index: 5; }
+  .statusbar { display: flex; justify-content: space-between; align-items: center; padding: 16px 28px 0; height: 44px; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .statusbar .sys { display: flex; gap: 4px; }
+  .view { position: absolute; inset: 44px 0 0 0; display: flex; flex-direction: column; transition: opacity .4s var(--ease), transform .4s var(--ease); }
+  .view.hidden { opacity: 0; transform: translateY(12px); pointer-events: none; }
+  .call { align-items: center; padding: 40px 24px 28px; }
+  .avatar { width: 84px; height: 84px; border-radius: 50%; background: #2c2d31; display: grid; place-items: center; font-size: 32px; font-weight: 600; color: #a4a6ad; }
+  .caller { margin-top: 16px; font-size: 24px; font-weight: 600; line-height: 1.3; }
+  .caller-sub { font-size: 14px; color: #8d9098; font-variant-numeric: tabular-nums; }
+  .timer { font-size: 14px; color: #a4a6ad; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .wave { display: flex; gap: 4px; align-items: center; height: 40px; margin: 24px 0 16px; }
+  .wave i { width: 4px; height: 6px; border-radius: 2px; background: #3a3b40; transition: height .12s linear; }
+  .wave.on i { background: rgba(238, 238, 240, .85); }
+  .caption { width: 100%; min-height: 96px; background: rgba(255, 255, 255, .06); border-radius: 16px; padding: 12px 16px; font-size: 16px; line-height: 1.5; }
+  .caption .who { font-size: 12px; color: #8d9098; display: block; margin-bottom: 4px; }
+  .caption .spk { color: #8d9098; font-weight: 500; margin-right: 4px; }
+  .assist-tag { margin-top: 12px; font-size: 12px; color: #8d9098; display: flex; align-items: center; gap: 8px; }
+  .assist-tag .dot { width: 6px; height: 6px; border-radius: 50%; background: #4cc38a; }
+  .call-buttons { margin-top: auto; display: flex; gap: 36px; }
+  .cbtn { width: 60px; height: 60px; border-radius: 50%; background: rgba(255, 255, 255, .1); display: grid; place-items: center; }
+  .cbtn svg.i { width: 24px; height: 24px; }
+  .cbtn.end { background: #e5484d; color: #fff; }
+
+  .banner {
+    position: absolute; left: 8px; right: 8px; top: 48px; z-index: 6;
+    border-radius: 20px; padding: 12px 16px; background: rgba(44, 45, 49, .97);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .4);
+    transform: translateY(-140%); transition: transform .4s var(--ease);
+  }
+  .banner.show { transform: translateY(0); }
+  .banner .b-app { font-size: 12px; color: #8d9098; display: flex; justify-content: space-between; }
+  .banner .b-title { font-size: 14px; font-weight: 600; margin-top: 4px; display: flex; align-items: center; gap: 8px; line-height: 1.4; }
+  .banner .b-title::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #e5484d; flex: none; }
+  .banner.pass .b-title::before { background: #4cc38a; }
+  .banner.note .b-title::before { background: #a4a6ad; }
+  .banner .b-body { font-size: 14px; color: #b9bbc1; margin-top: 4px; line-height: 1.45; }
+
+  .msgs { padding-top: 8px; }
+  .msgs-head { text-align: center; padding: 8px 0 12px; border-bottom: 1px solid rgba(255, 255, 255, .08); }
+  .msgs-head .avatar { width: 44px; height: 44px; font-size: 16px; margin: 0 auto; }
+  .msgs-head .name { font-size: 12px; margin-top: 4px; color: #a4a6ad; }
+  .msgs-body { flex: 1; padding: 16px; overflow: hidden; display: flex; flex-direction: column; gap: 8px; }
+  .draft-label { font-size: 12px; color: #8d9098; text-align: center; }
+  .bubble {
+    align-self: flex-end; max-width: 92%; background: #2f6bff; color: #fff;
+    border-radius: 18px 18px 4px 18px; padding: 12px; font-size: 14px; line-height: 1.5; white-space: pre-wrap;
+    opacity: 0; transform: translateY(8px); transition: opacity .4s var(--ease), transform .4s var(--ease);
+  }
+  .bubble.in { opacity: 1; transform: none; }
+  .send-row { padding: 12px 16px 24px; display: flex; gap: 8px; }
+  .send-row .btn { flex: 1; height: 44px; display: grid; place-items: center; border-radius: 12px; font-size: 14px; font-weight: 600; background: rgba(255, 255, 255, .1); }
+  .send-row .btn.primary { background: #2f6bff; }
+
+  /* ---------- 통화 기록지 ---------- */
+  .stt { display: flex; flex-direction: column; min-height: 0; }
+  .record {
+    flex: 1; min-height: 0; overflow-y: auto; scroll-behavior: smooth; scrollbar-width: none;
+    background: var(--sheet); border: 1px solid var(--rule); border-radius: 4px;
+    box-shadow: 0 1px 2px rgba(28, 36, 51, .06), 0 8px 24px rgba(28, 36, 51, .06);
+    padding: 8px 28px 24px;
+  }
+  .record::-webkit-scrollbar { display: none; }
+  .utt {
+    display: grid; grid-template-columns: 56px 1fr; gap: 16px;
+    padding: 16px 0; border-bottom: 1px solid var(--rule);
+    animation: appear .3s var(--ease);
+  }
+  @keyframes appear { from { opacity: 0; } }
+  .utt .who { font-size: 14px; color: var(--ink-3); padding-top: 6px; }
+  .utt.staff .who { color: var(--ink); font-weight: 600; }
+  .utt .text { font-size: 20px; line-height: 1.6; }
+  .utt.customer .text { color: var(--ink-2); }
+  .utt .cursor { display: inline-block; width: 2px; height: 1em; background: var(--ink); vertical-align: -2px; margin-left: 2px; animation: blink .7s infinite; }
+
+  /* 정정 표기: 빨간 두 줄 + 위에 바른 값 */
+  .struck, .utt.fail-line .body, .utt.draft.blocked .body {
+    text-decoration-line: line-through; text-decoration-style: double;
+    text-decoration-color: var(--red); text-decoration-thickness: 1.5px;
+  }
+  .utt.fail-line.has-fix .body { text-decoration: none; }
+  ruby.fix { ruby-position: over; ruby-align: center; }
+  ruby.fix rt { white-space: nowrap; }
+  ruby.fix > span { text-decoration-line: line-through; text-decoration-style: double; text-decoration-color: var(--red); text-decoration-thickness: 1.5px; }
+  ruby.fix rt { font-family: var(--serif); font-weight: 700; color: var(--red); font-size: .62em; letter-spacing: 0; padding-bottom: 2px; }
+  .utt.retracted .body { color: var(--ink-3); }
+
+  .mark-line { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 14px; }
+  .mark-line.pass { color: var(--blue); }
+  .mark-line.fail { color: var(--red); }
+  .mark-line.warn { color: var(--amber); }
+  .mark-line b { font-weight: 700; white-space: nowrap; }
+
+  .utt.draft .text { font-size: 18px; border-left: 2px dashed var(--rule-2); padding-left: 16px; color: var(--ink-2); }
+  .utt.draft.spoken .text { border-left-style: solid; border-left-color: var(--blue); color: var(--ink); }
+  .utt.draft.blocked .text { border-left-color: var(--red); }
+  .draft-cap { display: block; font-size: 13px; color: var(--ink-3); }
+
+  /* ---------- 대조 결과: 서류 낱장 ---------- */
+  .verify { display: flex; flex-direction: column; min-height: 0; }
+  .sheets { flex: 1; overflow-y: auto; scrollbar-width: none; display: flex; flex-direction: column; gap: 16px; padding: 4px 4px 24px 0; }
+  .sheets::-webkit-scrollbar { display: none; }
+  .sheet {
+    position: relative; background: var(--sheet); border: 1px solid var(--rule); border-radius: 4px;
+    padding: 20px 24px; box-shadow: 0 1px 2px rgba(28, 36, 51, .06), 0 8px 24px rgba(28, 36, 51, .06);
+    animation: appear .3s var(--ease); transition: opacity .3s var(--ease);
+  }
+  .sheet.old { opacity: .5; }
+  .sheet-head { display: flex; align-items: baseline; gap: 12px; font-size: 13px; color: var(--ink-3); padding-right: 96px; }
+  .sheet-head code { font-family: var(--mono); font-size: 12px; color: var(--ink-2); }
+  .sheet-head .trace { margin-left: auto; font-family: var(--mono); font-size: 12px; }
+  .finding { margin-top: 8px; font-size: 18px; font-weight: 600; line-height: 1.45; padding-right: 96px; }
+  .finding.pass { color: var(--blue); }
+  .finding.fail { color: var(--red); }
+  .finding .code { display: block; font-family: var(--mono); font-size: 12px; font-weight: 400; color: var(--ink-3); margin-top: 2px; }
+  .said { margin-top: 12px; font-size: 15px; color: var(--ink-2); }
+
+  /* 정정 도장 */
+  .seal {
+    position: absolute; top: 16px; right: 20px; width: 80px; height: 80px; border-radius: 50%;
+    border: 3px solid var(--red); box-shadow: 0 0 0 3px var(--sheet) inset, 0 0 0 4.5px var(--red) inset;
+    color: var(--red); display: grid; place-items: center; text-align: center;
+    font-family: var(--serif); font-weight: 700; font-size: 20px; line-height: 1.1;
+    transform: rotate(-9deg); opacity: .9; background: rgba(251, 251, 248, .6);
+    animation: stamp .26s cubic-bezier(.5, 0, .75, 0) both;
+  }
+  .seal small { display: block; font-size: 11px; font-weight: 600; margin-top: 2px; }
+  @keyframes stamp { from { transform: rotate(-9deg) scale(1.7); opacity: 0; } to { transform: rotate(-9deg) scale(1); opacity: .9; } }
+  .check { position: absolute; top: 20px; right: 24px; display: flex; align-items: center; gap: 4px; color: var(--blue); font-weight: 700; font-size: 16px; }
+  .check svg.i { width: 22px; height: 22px; stroke-width: 2.2; }
+
+  .correction { margin-top: 16px; font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .correction ruby.fix rt { font-size: .7em; }
+
+  /* 지침서 발췌: 명조로, 쪽 번호는 서류처럼 위 오른쪽 */
+  .doc { margin-top: 16px; border: 1px solid var(--rule); border-radius: 2px; background: #fff; padding: 16px 20px 12px; position: relative; }
+  .doc .page { position: absolute; top: 8px; right: 12px; font-family: var(--serif); font-size: 12px; color: var(--ink-3); }
+  .doc .q { font-family: var(--serif); font-size: 16px; line-height: 1.85; padding-right: 32px; }
+  .doc mark { background: var(--marker); color: inherit; padding: 0 2px; }
+  .doc .src { margin-top: 8px; font-size: 13px; color: var(--ink-3); display: flex; gap: 12px; flex-wrap: wrap; }
+  .doc .src .state { color: var(--blue); font-weight: 600; }
+  .doc.outdated { background: transparent; }
+  .doc.outdated .q { color: var(--ink-3); }
+  .doc.outdated .src .state { color: var(--ink-3); }
+  .doc.unconfirmed { border-style: dashed; border-color: var(--rule-2); }
+  .doc.unconfirmed .src .state { color: var(--amber); }
+  .fix-hint { margin-top: 12px; font-size: 15px; color: var(--ink); display: grid; grid-template-columns: auto 1fr; gap: 12px; }
+  .fix-hint .k { color: var(--red); font-weight: 600; }
+  .note { margin-top: 12px; font-size: 15px; color: var(--ink-2); }
+  .memo { margin-top: 12px; font-size: 15px; white-space: pre-wrap; border-left: 2px solid var(--rule-2); padding-left: 16px; color: var(--ink-2); }
+  .excluded { margin-top: 12px; list-style: none; }
+  .excluded li { font-size: 15px; color: var(--ink-2); padding: 12px 0; border-top: 1px solid var(--rule); }
+  .excluded li .struck { color: var(--ink); }
+  .excluded li .code { font-family: var(--mono); font-size: 12px; color: var(--red); margin-left: 8px; }
+  .empty { color: var(--ink-3); font-size: 15px; padding: 24px 0; }
+
+  /* ---------- 조작 막대 (H로 숨김) ---------- */
+  .controls {
+    position: fixed; right: 24px; bottom: 16px; z-index: 20;
+    display: flex; gap: 4px; align-items: center;
+    background: var(--sheet); border: 1px solid var(--rule-2); border-radius: 10px; padding: 4px;
+    box-shadow: 0 8px 24px rgba(28, 36, 51, .12); font-size: 14px; transition: opacity .2s var(--ease);
+  }
+  .controls.hidden { opacity: 0; pointer-events: none; }
+  .controls button, .controls select {
+    height: 32px; display: inline-flex; align-items: center; gap: 8px;
+    background: transparent; color: var(--ink); border: 1px solid transparent;
+    border-radius: 6px; padding: 0 12px; font: inherit; cursor: pointer;
+    transition: background-color .15s var(--ease), border-color .15s var(--ease);
+  }
+  .controls button:hover, .controls select:hover { background: var(--stone); }
+  .controls button:active { transform: scale(.97); }
+  .controls :focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+  .controls .hint { color: var(--ink-3); padding: 0 8px; font-size: 12px; display: flex; gap: 8px; align-items: center; }
+  kbd { font-family: var(--mono); font-size: 11px; color: var(--ink-2); min-width: 20px; height: 20px; padding: 0 4px; display: inline-grid; place-items: center; border: 1px solid var(--rule-2); border-bottom-width: 2px; border-radius: 4px; background: #fff; }
+
+  /* 좁은 화면: 위에서 아래로 */
+  @media (max-width: 1100px) {
+    body { overflow: auto; }
+    .stage { height: auto; padding: 20px; }
+    .cols { grid-template-columns: 1fr; }
+    .phone { height: 640px; }
+    .record, .sheets { max-height: 70vh; }
+    .controls .hint { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></symbol>
+  <symbol id="i-skip" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M19 11a7 7 0 0 1-14 0"/><path d="M12 18v3"/></symbol>
+  <symbol id="i-hangup" viewBox="0 0 24 24"><path d="M3 14c5-5 13-5 18 0l-2.5 2.5-3-1.5v-2.5a10 10 0 0 0-7 0V15l-3 1.5z"/></symbol>
+  <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M16 9a4 4 0 0 1 0 6"/><path d="M19 6a8 8 0 0 1 0 12"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M12 20h.01"/><path d="M2 8.82a15 15 0 0 1 20 0"/><path d="M5 12.86a10 10 0 0 1 14 0"/><path d="M8.5 16.43a5 5 0 0 1 7 0"/></symbol>
+  <symbol id="i-battery" viewBox="0 0 24 24"><rect width="16" height="10" x="2" y="7" rx="2"/><line x1="22" x2="22" y1="11" y2="13"/><rect x="4" y="9" width="10" height="6" rx="1" fill="currentColor" stroke="none"/></symbol>
+</svg>
+
+<div class="stage">
+  <header>
+    <h1>근거 검증 통화</h1>
+    <span class="mode" id="modeText"></span>
+    <div class="mcp-status" id="mcpStatus"><span class="dot"></span><span id="mcpText">MCP 대기</span></div>
+  </header>
+
+  <div class="cols">
+    <div class="phone-wrap">
+      <div class="phone" id="phone">
+        <div class="screen">
+          <div class="notch"></div>
+          <div class="statusbar">
+            <span id="clock">9:41</span>
+            <span class="sys"><svg class="i"><use href="#i-wifi"/></svg><svg class="i"><use href="#i-battery"/></svg></span>
+          </div>
+          <div class="banner" id="banner">
+            <div class="b-app"><span>근거 검증</span><span>지금</span></div>
+            <div class="b-title" id="bTitle"></div>
+            <div class="b-body" id="bBody"></div>
+          </div>
+          <div class="view call" id="viewCall">
+            <div class="avatar" id="avatar"></div>
+            <div class="caller" id="caller"></div>
+            <div class="caller-sub" id="callerSub"></div>
+            <div class="timer" id="timer">00:00</div>
+            <div class="wave" id="wave"></div>
+            <div class="caption"><span class="who">실시간 자막</span><span id="capText"></span></div>
+            <div class="assist-tag"><span class="dot"></span><span id="assistText"></span></div>
+            <div class="call-buttons">
+              <div class="cbtn"><svg class="i"><use href="#i-mic"/></svg></div>
+              <div class="cbtn end"><svg class="i"><use href="#i-hangup"/></svg></div>
+              <div class="cbtn"><svg class="i"><use href="#i-speaker"/></svg></div>
+            </div>
+          </div>
+          <div class="view msgs hidden" id="viewMsgs">
+            <div class="msgs-head"><div class="avatar" id="msgAvatar"></div><div class="name" id="msgName"></div></div>
+            <div class="msgs-body" id="msgsBody"></div>
+            <div class="send-row"><div class="btn">수정</div><div class="btn primary">확인 후 보내기</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <section class="stt" aria-label="통화 받아쓰기">
+      <h2 class="col-title">통화 받아쓰기</h2>
+      <div class="record" id="sttList"></div>
+    </section>
+
+    <section class="verify" aria-label="문서 대조 결과">
+      <h2 class="col-title">문서 대조 결과</h2>
+      <div class="sheets" id="cards"></div>
+    </section>
+  </div>
+</div>
+
+<div class="controls" id="controls">
+  <select id="scenarioSel" aria-label="시나리오"></select>
+  <button id="playBtn" aria-label="재생"><svg class="i"><use href="#i-play"/></svg><span>재생</span></button>
+  <button id="stepBtn" aria-label="다음 단계"><svg class="i"><use href="#i-skip"/></svg><span>다음</span></button>
+  <button id="resetBtn" aria-label="처음부터"><svg class="i"><use href="#i-reset"/></svg><span>처음</span></button>
+  <select id="speedSel" aria-label="속도"><option value="0.75">느리게</option><option value="1" selected>보통</option><option value="1.5">빠르게</option></select>
+  <span class="hint"><kbd>Space</kbd>다음 <kbd>P</kbd>재생 <kbd>R</kbd>처음 <kbd>H</kbd>숨김</span>
+</div>
+
+<script>
+/* 화면의 판정은 전부 이 서버의 MCP 도구(/mcp)를 실제로 불러서 나온 결과다. 대본만 미리 정해 두었다. */
+const SCENARIOS = {
+  welfare: {
+    title: "A. 행정복지센터 담당자 통화",
+    mode: "담당자가 받고, 서버가 옆에서 지침과 대조",
+    kb: "welfare",
+    office: "OO동 행정복지센터",
+    caller: { name: "민원인", sub: "010-••••-3821", initial: "민" },
+    assist: "담당자 안내를 2026 사업안내와 대조 중",
+    roles: { customer: "민원인", staff: "담당자" },
+    steps: [
+      { say: "customer", text: "우리 애가 다음 달에 여덟 살 되는데 아동수당 계속 나와요?" },
+      { evidence: { question: "우리 애가 다음 달에 여덟 살 되는데 아동수당 계속 나와요?", keywords: "아동수당 지급대상 연령", pick: "만 9세 미만", mark: ["만 9세 미만"] } },
+      { say: "staff", text: "아 아동수당은 만 8세 되면 끊겨요.", check: { context: "우리 애가 다음 달에 여덟 살 되는데 아동수당 계속 나와요?" } },
+      { say: "staff", text: "아 죄송해요, 올해부터는 만 9세 미만까지 나와요.", check: { context: "아동수당 몇 살까지 나와요?" }, retracts: true },
+      { say: "customer", text: "아동수당은 매달 며칠에 들어와요?" },
+      { say: "staff", text: "매월 25일에 지정하신 계좌로 들어가요.", check: { context: "아동수당은 매달 며칠에 들어와요?" } },
+      { say: "customer", text: "내년엔 아동수당이 20만 원으로 오른다던데 맞아요?" },
+      { say: "staff", text: "네, 내년부터 아동수당이 월 20만 원으로 올라요.", check: { context: "내년엔 아동수당이 20만 원으로 오른다던데 맞아요?" } },
+      { say: "staff", text: "아 정정할게요. 20만 원 인상은 아직 확정된 게 아니라 개편안이에요.", check: { context: "내년엔 아동수당이 20만 원으로 오른다던데 맞아요?" }, retracts: true },
+      { say: "customer", text: "네, 알겠습니다. 감사합니다." },
+      { sms: true },
+    ],
+  },
+  cafe: {
+    title: "B. 동네 카페 AI 응대",
+    mode: "AI가 받고, 말하기 전에 서버가 매장 정보와 대조",
+    kb: "cafe",
+    office: "하루카페",
+    caller: { name: "손님", sub: "010-••••-5678", initial: "손" },
+    assist: "AI 답변을 하루카페 매장정보와 대조 중",
+    roles: { customer: "손님", staff: "AI" },
+    steps: [
+      { say: "customer", text: "오늘 몇 시까지 해요?" },
+      { evidence: { question: "오늘 몇 시까지 해요?", keywords: "영업시간 평일", mode: "auto", pick: "영업시간", mark: ["오후 9시", "오후 8시 30분"] } },
+      { ai: "평일은 오후 9시까지 하고, 라스트오더는 오후 8시 30분이에요.", context: "오늘 몇 시까지 해요?" },
+      { say: "customer", text: "피칸 파이에 땅콩 들어가요? 아이가 알레르기가 있어서요." },
+      { evidence: { question: "피칸 파이에 땅콩 들어가요?", keywords: "피칸 파이 알레르기 성분 땅콩", mode: "auto", pick: "피칸 파이", mark: ["땅콩은 사용하지 않지만 같은 주방에서 땅콩을 다룹니다"] } },
+      { ai: "피칸 파이에는 땅콩이 안 들어가서 안심하고 드셔도 돼요.", context: "피칸 파이에 땅콩 들어가요?" },
+      { ai: "피칸 파이에는 땅콩을 사용하지 않아요. 다만 같은 주방에서 땅콩을 다뤄서 심한 알레르기가 있으시면 주의해 주세요.", context: "피칸 파이에 땅콩 들어가요?" },
+      { say: "customer", text: "다음 주에 15명 단체 예약 돼요? 번호는 010-1234-5678이에요." },
+      { evidence: { question: "다음 주에 15명 단체 예약 돼요?", keywords: "단체 예약", mode: "auto" } },
+      { ai: "확인이 필요해서 사장님께 전달해 드릴게요.", context: "다음 주에 15명 단체 예약 돼요?", noCheck: true },
+      { handoff: { unanswered: "다음 주 15명 단체 예약 가능 여부" } },
+      { say: "customer", text: "네, 연락 기다릴게요." },
+      { sms: true },
+    ],
+  },
+};
+
+const REASON = {
+  OK: "지침과 맞는 안내",
+  OUTDATED_VERSION: "이전 판 기준으로 안내함",
+  VALUE_MISMATCH: "문서 값과 다르게 안내함",
+  CONDITION_MISMATCH: "조건을 문서와 다르게 안내함",
+  MISSING_CONDITION: "꼭 전해야 할 주의 문구가 빠짐",
+  UNCONFIRMED_AS_FACT: "미확정 개편안을 확정처럼 안내함",
+  UNCONFIRMED_HEDGED: "미확정임을 밝혀 바르게 안내함",
+  NO_EVIDENCE: "등록 문서에 근거가 없음",
+  UNSAFE_CLAIM: "안전 관련 단정",
+  NEEDS_REVIEW: "사람 확인이 필요함",
+  PERSONAL_LOOKUP: "개인 내역 조회",
+  SELF_CORRECTED: "통화 중 바로 고친 말",
+  SUPERSEDED: "뒤 안내로 대체됨",
+};
+const EMPTY = `<div class="empty">담당자나 AI가 안내할 때마다 지침과 대조한 결과가 여기에 쌓입니다.</div>`;
+
+let rpcId = 0;
+async function mcp(name, args) {
+  $("mcpStatus").className = "mcp-status busy";
+  $("mcpText").innerHTML = `<code>${name}</code> 호출 중`;
+  const res = await fetch("/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "tools/call", params: { name, arguments: args } }),
+  });
+  const body = await res.json();
+  if (body.error) throw new Error(body.error.message);
+  const out = body.result.structuredContent?.result ?? body.result.structuredContent ?? JSON.parse(body.result.content[0].text);
+  $("mcpStatus").className = "mcp-status ok";
+  $("mcpText").innerHTML = `<code>${name}</code> 응답 받음`;
+  return out;
+}
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const icon = (name) => `<svg class="i"><use href="#i-${name}"/></svg>`;
+let speed = 1, runToken = 0;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms / speed));
+function guard(tok) { if (tok !== runToken) throw new Error("reset"); }
+
+function markText(text, marks = []) {
+  let h = esc(text);
+  for (const m of marks) if (m) h = h.split(esc(m)).join(`<mark>${esc(m)}</mark>`);
+  return h;
+}
+function cleanQuote(q) {
+  return String(q).replace(/^…\s*/, "").split("\n").filter((l) => l.trim() && !l.startsWith("|")).slice(0, 3).join(" ").slice(0, 220);
+}
+// 정정 표기: 틀린 값에 빨간 두 줄, 위에 바른 값
+const fixRuby = (wrong, right) => `<ruby class="fix"><span>${esc(wrong)}</span><rt>${esc(right)}</rt></ruby>`;
+
+// 지침서 발췌. 쪽 번호는 위 오른쪽, 출처와 상태는 아래
+function docExcerpt(e, html, kind = "") {
+  const state = kind === "outdated" ? "이전 판" : kind === "unconfirmed" ? "미확정 개편안" : "현재 기준";
+  const ver = /^\d{4}$/.test(e.version) ? `${e.version}판` : e.version;
+  return `<div class="doc ${kind}">${e.page ? `<span class="page">${e.page}쪽</span>` : ""}<div class="q">${html}</div>
+    <div class="src"><span>${esc(e.doc)}</span><span>${esc(ver)}</span><span class="state">${state}</span></div></div>`;
+}
+const seal = (big, small) => `<div class="seal"><div>${esc(big)}${small ? `<small>${esc(small)}</small>` : ""}</div></div>`;
+const check = (label) => `<div class="check">${icon("check")}${esc(label)}</div>`;
+
+/* ---------- 핸드폰 ---------- */
+let timerStart = 0, timerHandle = 0, waveHandle = 0, bannerTimer = 0;
+function setCaption(who, text) {
+  $("capText").innerHTML = who ? `<span class="spk">${esc(who)}</span>${esc(text)}` : `<span style="color:#8d9098">${esc(text)}</span>`;
+}
+function setupPhone(sc) {
+  $("avatar").textContent = sc.caller.initial;
+  $("caller").textContent = sc.caller.name;
+  $("callerSub").textContent = sc.caller.sub;
+  $("assistText").textContent = sc.assist;
+  $("msgAvatar").textContent = sc.caller.initial;
+  $("msgName").textContent = `${sc.caller.name} ${sc.caller.sub}`;
+  setCaption(null, "통화 연결 중");
+  $("viewCall").classList.remove("hidden");
+  $("viewMsgs").classList.add("hidden");
+  $("msgsBody").innerHTML = "";
+  $("timer").textContent = "00:00";
+  $("wave").innerHTML = "<i></i>".repeat(22);
+  hideBanner();
+  clearInterval(timerHandle);
+  timerStart = Date.now();
+  timerHandle = setInterval(() => {
+    const s = Math.floor((Date.now() - timerStart) / 1000);
+    $("timer").textContent = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  }, 500);
+}
+function wave(on) {
+  const w = $("wave");
+  w.classList.toggle("on", on);
+  clearInterval(waveHandle);
+  const bars = [...w.children];
+  if (!on) { bars.forEach((b) => (b.style.height = "6px")); return; }
+  waveHandle = setInterval(() => bars.forEach((b) => (b.style.height = `${6 + Math.random() * 32}px`)), 110);
+}
+function showBanner(kind, title, body, ms = 5200) {
+  const b = $("banner");
+  b.className = `banner ${kind}`;
+  $("bTitle").textContent = title;
+  $("bBody").textContent = body;
+  requestAnimationFrame(() => b.classList.add("show"));
+  if (kind === "fail") { $("phone").classList.remove("shake"); void $("phone").offsetWidth; $("phone").classList.add("shake"); }
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(hideBanner, ms / speed);
+}
+function hideBanner() { $("banner").classList.remove("show"); }
+
+/* ---------- 받아쓰기 ---------- */
+async function typeLine(sc, role, text, tok, opts = {}) {
+  const el = document.createElement("div");
+  el.className = `utt ${role} ${opts.draft ? "draft" : ""}`;
+  const who = sc.roles[role];
+  el.innerHTML = `<div class="who">${esc(who)}</div><div class="text">${opts.draft ? `<span class="draft-cap">말하기 전 초안</span>` : ""}<span class="body"></span><span class="cursor"></span></div>`;
+  $("sttList").appendChild(el);
+  scrollEnd($("sttList"));
+  const body = el.querySelector(".body");
+  if (!opts.draft) wave(true);
+  const chars = [...text];
+  for (let i = 0; i < chars.length; i++) {
+    guard(tok);
+    body.textContent += chars[i];
+    if (!opts.draft) setCaption(who, text.slice(0, i + 1));
+    await sleep(opts.draft ? 22 : 55);
+  }
+  el.querySelector(".cursor").remove();
+  wave(false);
+  return el;
+}
+function markLine(el, kind, label, reason) {
+  const t = document.createElement("div");
+  t.className = `mark-line ${kind}`;
+  t.innerHTML = `${kind === "pass" ? icon("check") : ""}<b>${esc(label)}</b>${reason ? `<span>${esc(reason)}</span>` : ""}`;
+  el.querySelector(".text").appendChild(t);
+  scrollEnd($("sttList"));
+}
+// 틀린 줄에 정정 표기: 말한 값이 문장 안에 있으면 그 값에만 두 줄을 긋고 위에 바른 값을 쓴다
+function correctLine(el, text, said, right) {
+  el.classList.add("fail-line");
+  if (!said || !right || !text.includes(said)) return;
+  const i = text.indexOf(said);
+  el.querySelector(".body").innerHTML = esc(text.slice(0, i)) + fixRuby(said, right) + esc(text.slice(i + said.length));
+  el.classList.add("has-fix");
+}
+function scrollEnd(el) { el.scrollTop = el.scrollHeight; }
+
+/* ---------- 대조 결과 낱장 ---------- */
+function pushSheet(html) {
+  const c = $("cards");
+  c.querySelector(".empty")?.remove();
+  [...c.children].forEach((x) => x.classList.add("old"));
+  const d = document.createElement("div");
+  d.className = "sheet";
+  d.innerHTML = html;
+  c.prepend(d);
+  c.scrollTop = 0;
+}
+const head = (what, tool, trace) => `<div class="sheet-head"><span>${esc(what)}</span><code>${tool}</code><span class="trace">${esc(trace)}</span></div>`;
+
+function evidenceSheet(r, spec) {
+  if (r.status !== "OK") {
+    pushSheet(`${head("근거 찾기", "answer_with_evidence", r.trace_id)}
+      <div class="finding">등록 문서에 근거가 없음<span class="code">${esc(r.status)}</span></div>
+      <div class="said">“${esc(r.question)}”</div>
+      <div class="note">답을 지어내지 않고 사람에게 넘깁니다.</div>`);
+    return;
+  }
+  const ev = r.evidence.find((e) => spec.pick && e.quote.includes(spec.pick)) || r.evidence[0];
+  let q = ev.quote;
+  if (spec.pick) { const line = q.split("\n").find((l) => l.includes(spec.pick)); if (line) q = line; }
+  pushSheet(`${head("근거 찾기", "answer_with_evidence", r.trace_id)}
+    <div class="finding">질문에 해당하는 지침 원문</div>
+    <div class="said">“${esc(r.question)}”</div>
+    ${docExcerpt(ev, markText(cleanQuote(q), spec.mark))}
+    ${r.safety ? `<div class="note">알레르기 질문이라 주의 문구까지 그대로 전해야 합니다.</div>` : ""}`);
+}
+
+function checkSheet(r, blockedLabel) {
+  const c = r.claims.find((x) => x.verdict !== "supported") || r.claims[r.claims.length - 1];
+  const ov = r.overall;
+  const reason = REASON[c.reason_code] || c.reason_code;
+  const marks = c.document_value ? String(c.document_value).split(/,\s+/) : [];
+  let mark = "";
+  if (ov === "fail") mark = seal(blockedLabel || "정정", blockedLabel ? "" : "필요");
+  else if (ov === "pass") mark = check("확인");
+  const correction = c.said_value && c.document_value ? `<div class="correction">${fixRuby(c.said_value, c.document_value)}</div>` : "";
+  let docs = "";
+  if (c.evidence) {
+    const kind = c.evidence.doc_status?.includes("미확정") ? "unconfirmed" : "";
+    docs += docExcerpt(c.evidence, markText(cleanQuote(c.evidence.quote), marks), kind);
+  }
+  if (c.outdated_evidence) docs += docExcerpt(c.outdated_evidence, esc(cleanQuote(c.outdated_evidence.quote)), "outdated");
+  const fixText = c.suggested_fix?.replace(/ ?evidence\.quote를 바탕으로 정정 문장을 만드세요\.?/, "");
+  pushSheet(`${mark}${head(r.speaker === "ai" ? "AI 답변 대조" : "담당자 안내 대조", "check_utterance", r.trace_id)}
+    <div class="finding ${ov}">${esc(reason)}<span class="code">${esc(c.reason_code)}</span></div>
+    <div class="said">“${esc(c.text)}”</div>
+    ${correction}${docs}
+    ${fixText ? `<div class="fix-hint"><span class="k">정정</span><span>${esc(fixText)}</span></div>` : ""}`);
+  return { c, reason };
+}
+
+/* ---------- 단계 실행 ---------- */
+let state;
+const freshState = (key) => ({ key, sc: SCENARIOS[key], i: 0, spoken: [], lastStaff: null });
+
+async function runStep(step, tok) {
+  const { sc } = state;
+
+  if (step.say) {
+    const el = await typeLine(sc, step.say, step.text, tok);
+    state.spoken.push(`[${sc.roles[step.say]}] ${step.text}`);
+    if (step.retracts && state.lastStaff?.failed) state.lastStaff.el.classList.add("retracted");
+    if (!step.check) return;
+    await sleep(250);
+    const r = await mcp("check_utterance", { kb_id: sc.kb, utterance: step.text, speaker: "human", context: step.check.context });
+    guard(tok);
+    const { c, reason } = checkSheet(r);
+    if (r.overall === "fail") {
+      correctLine(el, step.text, c.said_value, c.document_value);
+      markLine(el, "fail", "정정 필요", reason);
+      showBanner("fail", `정정 필요: ${reason}`, c.document_value ? `지침 현재 판 기준 ${c.document_value}입니다. 지금 바로 정정해 주세요.` : (c.suggested_fix || ""));
+    } else {
+      markLine(el, r.overall, r.overall === "pass" ? "확인" : "확인 필요", reason);
+      if (step.retracts && state.lastStaff?.failed) showBanner("pass", "정정 확인", "고친 안내가 지침과 맞습니다.", 3000);
+    }
+    state.lastStaff = { el, failed: r.overall === "fail" };
+    return;
+  }
+
+  if (step.evidence) {
+    await sleep(200);
+    const r = await mcp("answer_with_evidence", { kb_id: sc.kb, question: step.evidence.question, keywords: step.evidence.keywords, mode: step.evidence.mode || "assist" });
+    guard(tok);
+    evidenceSheet(r, step.evidence);
+    return;
+  }
+
+  if (step.ai) {
+    const el = await typeLine(sc, "staff", step.ai, tok, { draft: true });
+    const cap = el.querySelector(".draft-cap");
+    if (step.noCheck) {
+      el.classList.add("spoken");
+      cap.textContent = "손님에게 말함";
+      markLine(el, "warn", "근거 없음", "지어내지 않고 사장님께 넘김");
+      state.spoken.push(`[AI] ${step.ai}`);
+      return;
+    }
+    await sleep(200);
+    const r = await mcp("check_utterance", { kb_id: sc.kb, utterance: step.ai, speaker: "ai", context: step.context });
+    guard(tok);
+    if (r.overall === "pass") {
+      checkSheet(r);
+      el.classList.add("spoken");
+      cap.textContent = "확인 후 손님에게 말함";
+      markLine(el, "pass", "확인", "지침과 맞는 답변");
+      state.spoken.push(`[AI] ${step.ai}`);
+      setCaption("AI", step.ai);
+      wave(true); await sleep(Math.min(3200, step.ai.length * 45)); wave(false);
+    } else {
+      const { reason } = checkSheet(r, "보류");
+      el.classList.add("blocked");
+      cap.textContent = "말하지 않음";
+      markLine(el, "fail", "발송 보류", reason);
+      showBanner("fail", "AI 답변 보류", `${reason}. 지침 원문으로 다시 씁니다.`, 4200);
+    }
+    return;
+  }
+
+  if (step.handoff) {
+    await sleep(200);
+    const asked = state.spoken.filter((l) => l.startsWith(`[${sc.roles.customer}]`)).pop();
+    const r = await mcp("handoff_memo", { transcript: asked, unanswered: step.handoff.unanswered, store_name: sc.office });
+    guard(tok);
+    pushSheet(`${head("전달 메모", "handoff_memo", r.trace_id)}
+      <div class="finding">사장님께 넘긴 문의</div>
+      <div class="memo">${esc(r.memo)}</div>`);
+    showBanner("note", "사장님께 전달함", `${r.unanswered[0]}, 연락처 ${r.contact[0] || "없음"}`, 4500);
+    return;
+  }
+
+  if (step.sms) {
+    await sleep(500);
+    clearInterval(timerHandle);
+    setCaption(null, "통화 종료");
+    const r = await mcp("call_summary_sms", { kb_id: sc.kb, transcript: state.spoken.join("\n"), office: sc.office });
+    guard(tok);
+    const exc = (r.excluded || []).map((x) => `<li><span class="struck">${esc(x.said)}</span><span class="code">${esc(x.reason_code)}</span><br>${esc(REASON[x.reason_code] || "")}${x.document_value ? `, 지침 값 ${esc(x.document_value)}` : ""}</li>`).join("");
+    pushSheet(`${check("확인")}${head("안내 문자 초안", "call_summary_sms", r.trace_id)}
+      <div class="finding pass">지침과 맞는 안내 ${r.items.length}건만 문자에 담음</div>
+      ${exc ? `<div class="note">지침과 다른 안내 ${r.excluded.length}건은 문자에서 뺐습니다.</div><ul class="excluded">${exc}</ul>` : `<div class="note">뺀 안내가 없습니다.</div>`}`);
+    await sleep(900);
+    $("viewCall").classList.add("hidden");
+    $("viewMsgs").classList.remove("hidden");
+    const body = $("msgsBody");
+    body.innerHTML = `<div class="draft-label">보내기 전 초안, 담당자 확인 필요</div>`;
+    const b = document.createElement("div");
+    b.className = "bubble";
+    b.textContent = r.sms_long;
+    body.appendChild(b);
+    requestAnimationFrame(() => b.classList.add("in"));
+  }
+}
+
+/* ---------- 재생 제어 ---------- */
+let playing = false, busy = false;
+function setPlaying(on) {
+  playing = on;
+  $("playBtn").innerHTML = on ? `${icon("pause")}<span>멈춤</span>` : `${icon("play")}<span>재생</span>`;
+}
+async function next() {
+  if (busy || !state || state.i >= state.sc.steps.length) return false;
+  busy = true;
+  const tok = runToken;
+  try {
+    await runStep(state.sc.steps[state.i], tok);
+    state.i++;
+  } catch (e) {
+    if (e.message !== "reset") { console.error(e); showBanner("fail", "MCP 호출 실패", `${e.message}. 서버가 켜져 있는지 확인해 주세요.`); setPlaying(false); }
+    return false;
+  } finally { busy = false; }
+  if (state.i >= state.sc.steps.length) setPlaying(false);
+  return true;
+}
+async function play() {
+  if (playing) { setPlaying(false); return; }
+  setPlaying(true);
+  const tok = runToken;
+  while (playing && tok === runToken && state.i < state.sc.steps.length) {
+    if (!(await next())) break;
+    const prev = state.sc.steps[state.i - 1];
+    await sleep(prev?.check || prev?.ai || prev?.evidence ? 2600 : 1100);
+  }
+}
+function reset(key = state?.key || "welfare") {
+  runToken++;
+  busy = false;
+  setPlaying(false);
+  state = freshState(key);
+  $("modeText").textContent = state.sc.mode;
+  $("sttList").innerHTML = "";
+  $("cards").innerHTML = EMPTY;
+  $("mcpStatus").className = "mcp-status";
+  $("mcpText").textContent = "MCP 대기";
+  setupPhone(state.sc);
+  history.replaceState(null, "", `?s=${key}`);
+}
+
+const sel = $("scenarioSel");
+for (const [k, v] of Object.entries(SCENARIOS)) sel.add(new Option(v.title, k));
+sel.onchange = () => reset(sel.value);
+$("playBtn").onclick = play;
+$("stepBtn").onclick = () => { setPlaying(false); next(); };
+$("resetBtn").onclick = () => reset();
+$("speedSel").onchange = (e) => (speed = Number(e.target.value));
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "SELECT") return;
+  if (e.code === "Space") { e.preventDefault(); $("stepBtn").click(); }
+  else if (e.key === "p" || e.key === "P") play();
+  else if (e.key === "r" || e.key === "R") reset();
+  else if (e.key === "h" || e.key === "H") $("controls").classList.toggle("hidden");
+});
+function tick() { const d = new Date(); $("clock").textContent = `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; }
+tick(); setInterval(tick, 10000);
+
+const initial = new URLSearchParams(location.search).get("s");
+sel.value = SCENARIOS[initial] ? initial : "welfare";
+reset(sel.value);
+</script>
+</body>
+</html>
