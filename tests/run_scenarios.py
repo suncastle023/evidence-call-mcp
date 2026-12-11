@@ -381,7 +381,8 @@ CASES = [
      lambda r: r["retracted"] == ""),
     ("R1 kb_id='auto': 상품권 대본은 gift, 보고서에 판정·근거·문자·뺀 안내·trace", T.call_summary_sms,
      dict(kb_id="auto", transcript=P1_CALL),
-     lambda r: r["kb_id"] == "gift" and r["report"].startswith("**근거와 일치합니다.")
+     lambda r: r["kb_id"] == "gift"
+     and r["report"].startswith("**근거와 일치합니다. 통화 중 바로 고친 말과 고객이 정보를 고쳐 말해 대체된 안내는 문자에서 빼고,")
      and "SELF_CORRECTED" in r["report"] and "SUPERSEDED" in r["report"] and "‘이천 원 환불됐다’" in r["report"]
      and r["sms_long"] in r["report"] and r["report"].rstrip().endswith(f"[trace: {r['trace_id']}]")),
     ("R2 kb_id='auto': 아동수당 대본은 welfare, 미확정 개편안은 확정 아님으로 표시", T.call_summary_sms,
@@ -390,7 +391,8 @@ CASES = [
      and "‘이번 달 정상 지급’" in r["report"] and "[○○동 행정복지센터]" in r["sms_long"]),
     ("R3 kb_id='auto': 반품 대본은 shop", T.call_summary_sms,
      dict(kb_id="auto", transcript=P3_CALL),
-     lambda r: r["kb_id"] == "shop" and "[모아샵]" in r["sms_long"] and "14일" in r["report"]),
+     lambda r: r["kb_id"] == "shop" and "[모아샵]" in r["sms_long"] and "14일" in r["report"]
+     and r["report"].startswith("**근거와 일치합니다. 통화 중 바로 고친 말은 문자에서 빼고,")),
     ("R4 kb_id='auto': 묶음을 정할 수 없으면 고르지 않고 kb_id를 요청", T.call_summary_sms,
      dict(kb_id="auto", transcript="[고객] 안녕하세요.\n[상담원] 네, 말씀하세요."),
      lambda r: r["status"] == "ERROR" and "kb_id" in r["error"]),

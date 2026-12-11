@@ -848,6 +848,13 @@ def _review_line(n: int, said: str, label: str, detail: list[str]) -> str:
     return "\n".join(out)
 
 
+def _josa(word: str, with_final: str, without_final: str) -> str:
+    """받침 유무로 조사를 고른다: 말+은, 안내+는, 말+과, 안내+와."""
+    ch = word.rstrip()[-1:]
+    has_final = bool(ch) and "가" <= ch <= "힣" and (ord(ch) - 0xAC00) % 28 != 0
+    return word + (with_final if has_final else without_final)
+
+
 def _report(kb: KB, office: str, review: list[dict], sms_long: str, excluded: list[dict], asked: list[str],
             trace: str) -> str:
     wrong = [e for e in excluded if e["reason_code"] not in ("SELF_CORRECTED", "SUPERSEDED")]
@@ -858,7 +865,7 @@ def _report(kb: KB, office: str, review: list[dict], sms_long: str, excluded: li
         codes = {e["reason_code"] for e in fixed}
         kinds = [w for k, w in (("SELF_CORRECTED", "통화 중 바로 고친 말"), ("SUPERSEDED", "고객이 정보를 고쳐 말해 대체된 안내"))
                  if k in codes]
-        head = f"근거와 일치합니다. {'과 '.join(kinds)}은 문자에서 빼고, 최종 안내만 문자에 담았습니다."
+        head = f"근거와 일치합니다. {_josa(_josa(kinds[0], '과', '와') + ' ' + ' '.join(kinds[1:]) if len(kinds) > 1 else kinds[0], '은', '는')} 문자에서 빼고, 최종 안내만 문자에 담았습니다."
     elif sms_long:
         head = "근거와 일치합니다."
     else:
